@@ -1,0 +1,70 @@
+const demoKey = 'choir-pages-demo-v1';
+
+async function demoFetch(url, options = {}) {
+  const route = url.replace(/^\/api\//, '');
+  const payload = options.body ? JSON.parse(options.body) : null;
+  const auth = new Headers(options.headers).get('Authorization');
+  const token = auth?.replace(/^Bearer /, '');
+  const seed = window.choirDemo;
+  const state = JSON.parse(localStorage.getItem(demoKey)) || structuredClone(seed.state);
+  const reply = (data, status = 200) => new Response(JSON.stringify(data), {
+    status, headers: { 'Content-Type': 'application/json' },
+  });
+  const error = (message, status = 400) => reply({ error: message }, status);
+  function save(data) {
+    localStorage.setItem(demoKey, JSON.stringify(state));
+    return reply(data);
+  }
+  const slots = [1, 2, 3].map(id => ({ id, taken: false }));
+  const judges = slots.map(({ id }) => ({ id, name: state.judges[id] || '展示考官 ' + id }));
+  const summarize = person => {
+    const reviews = judges.flatMap(judge => {
+      const review = state.reviews[person.id + ':' + judge.id];
+      return review ? [{ judge: judge.id, ...review }] : [];
+    });
+    const means = reviews.length ? seed.items.map((_, i) =>
+      reviews.reduce((sum, review) => sum + review.scores[i], 0) / reviews.length) : null;
+    return { id: person.id, name: person.name, reviews, means,
+      total: means?.reduce((sum, value) => sum + value, 0) ?? null };
+  };
+
+  if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true });
+  if (route === 'join' && slots.some(slot => slot.id === payload.id) && payload.name.trim()) {
+    state.judges[payload.id] = payload.name.trim();
+    return save({ token: 'judge-' + payload.id });
+  }
+  if (route === 'queue' && !payload) return reply(state.queues);
+  if (route === 'results' || route === 'queue') {
+    if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (route === 'results') return reply({ judges, applicants: seed.applicants.map(summarize), queues: state.queues });
+    const queue = state.queues[payload.stage];
+    if (!queue) return error('請選擇關卡。');
+    if (payload.current != null && payload.current === payload.next) return error('目前與下一個號碼須不同。');
+    state.queues[payload.stage] = { current: payload.current, next: payload.next };
+    return save(state.queues[payload.stage]);
+  }
+  const judge = judges.find(person => token === 'judge-' + person.id);
+  if (!judge || !state.judges[judge.id]) return error('請先登記考官。', 401);
+  if (route === 'roster') return reply({ judge, applicants: seed.applicants.map(person => ({
+    ...person, review: state.reviews[person.id + ':' + judge.id] || null,
+  })) });
+  if (route === 'review') {
+    state.reviews[payload.applicant + ':' + judge.id] = {
+      scores: payload.scores, notes: payload.notes, updated: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    };
+    return save({ ok: true });
+  }
+  if (route.startsWith('photos/')) {
+    const id = route.split('/')[1];
+    if (payload) {
+      state.photos[id] = payload.jpeg;
+      return save({ ok: true });
+    }
+    const jpeg = state.photos[id];
+    if (jpeg) return new Response(Uint8Array.from(atob(jpeg), c => c.charCodeAt(0)), {
+      headers: { 'Content-Type': 'image/jpeg' },
+    });
+    return error('尚未上傳大頭照。', 404);
+  }
+  return error('此功能限正式伺服器。', 404);
+}
