@@ -238,11 +238,51 @@ function photoSection(person) {
       element('div', { className: 'row photo-actions' }, take, pick), status, camera, gallery));
 }
 
+const pitchOptions = Array.from({ length: 49 }, (_, i) => {
+  const pitch = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][i % 12];
+  return pitch + (2 + Math.floor(i / 12));
+});
+const voiceOptions = ['Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2'];
+
+function pitchField(title, saved) {
+  const select = element('select', {}, option('', '未填寫'),
+    pitchOptions.map(pitch => option(pitch, pitch)), option('custom', '自訂'));
+  const custom = element('input', { maxLength: 1000, placeholder: '例如 B1 或 D♭3' });
+  const customLabel = label('自訂' + title, custom);
+  const existingPitch = saved.replace('♯', '#').toUpperCase();
+  select.value = pitchOptions.includes(existingPitch) ? existingPitch : saved ? 'custom' : '';
+  if (select.value === 'custom') custom.value = saved;
+
+  function update() {
+    customLabel.hidden = select.value !== 'custom';
+    custom.disabled = customLabel.hidden;
+    custom.required = !customLabel.hidden;
+    custom.setCustomValidity(custom.required && custom.value && !custom.value.trim() ? '請填入音高。' : '');
+  }
+  select.onchange = () => {
+    update();
+    if (!custom.disabled) custom.focus();
+  };
+  custom.oninput = update;
+  update();
+  return {
+    control: element('div', { className: 'pitch-field' }, label(title, select), customLabel),
+    value: () => select.value === 'custom' ? custom.value.trim() : select.value,
+  };
+}
+
 function showReview(judge, person) {
   window.scrollTo(0, 0);
-  const notes = config.notes.map((title, index) => element(index < 3 ? 'input' : 'textarea', {
-    value: person.review?.notes[index] ?? '', maxLength: 1000,
-    placeholder: ['例如 C3', '例如 G4', '例如 Tenor 1'][index] ?? '',
+  const savedNotes = person.review?.notes ?? [];
+  const pitches = config.notes.slice(0, 2).map((title, i) => pitchField(title, savedNotes[i] ?? ''));
+  const savedVoice = savedNotes[2] ?? '';
+  const knownVoice = voiceOptions.find(voice => voice.replace(' ', '').toLowerCase() ===
+    savedVoice.replace(/\s+/g, '').toLowerCase());
+  const legacyVoice = savedVoice && !knownVoice ? option(savedVoice, '原紀錄：' + savedVoice, true) : null;
+  const voice = element('select', {}, option('', '未選擇'), voiceOptions.map(value => option(value, value)), legacyVoice);
+  voice.value = knownVoice ?? savedVoice;
+  const comments = config.notes.slice(3).map((_, i) => element('textarea', {
+    value: savedNotes[i + 3] ?? '', maxLength: 1000,
   }));
   const scores = config.items.map((_, index) => {
     const select = element('select', { required: true }, option('', '請選'),
@@ -255,14 +295,14 @@ function showReview(judge, person) {
   const form = formWith(async () => {
     await api('review', judgeToken, {
       applicant: person.id, scores: scores.map(select => Number(select.value)),
-      notes: notes.map(input => input.value.trim()),
+      notes: [...pitches.map(pitch => pitch.value()), voice.value, ...comments.map(input => input.value.trim())],
     });
     dirty = false;
     notify('評分已儲存');
     await show('judge');
   }, element('div', { className: 'scores' }, scores.map((field, i) => label(config.items[i], field))),
-  total, element('div', { className: 'range' }, notes.slice(0, 2).map((field, i) => label(config.notes[i], field))),
-  ...notes.slice(2).map((field, i) => label(config.notes[i + 2], field)), save);
+  total, element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
+  label(config.notes[2], voice), ...comments.map((field, i) => label(config.notes[i + 3], field)), save);
   function updateTotal() {
     const ready = scores.every(field => field.validity.valid);
     total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +

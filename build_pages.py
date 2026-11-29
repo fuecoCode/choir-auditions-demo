@@ -15,7 +15,7 @@ applicants = [
     for number, name, answers in parse_roster((root / 'demo.csv').read_text(encoding='utf-8'))
 ]
 reviews = {
-    f'{applicant}:{judge}': {'scores': scores, 'notes': ['C3', 'G4', '男高音', '展示評語', ''],
+    f'{applicant}:{judge}': {'scores': scores, 'notes': ['C3', 'G4', 'Tenor 1', '展示評語', ''],
                             'updated': '2026-11-27 12:00:00'}
     for applicant, entries in [
         (1, [[6, 8, 6, 9, 8], [7, 8, 6, 9, 8], [8, 8, 6, 9, 8]]),
