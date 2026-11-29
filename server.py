@@ -156,6 +156,10 @@ def queue_status(db):
     return queues
 
 
+def judge_count(db):
+    return db.execute('SELECT judges FROM settings').fetchone()['judges']
+
+
 class RequestError(ValueError):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -218,8 +222,9 @@ class Handler(BaseHTTPRequestHandler):
         route = self.command, self.path
         token = self.headers.get('Authorization', '').removeprefix('Bearer ')
         if route == ('GET', '/api/config'):
+            db.execute('BEGIN')
             taken = {r['id'] for r in db.execute("SELECT id FROM judges WHERE token NOT LIKE 'released:%'")}
-            return {'slots': [{'id': i, 'taken': i in taken} for i in range(1, self.server.judges + 1)],
+            return {'slots': [{'id': i, 'taken': i in taken} for i in range(1, judge_count(db) + 1)],
                     'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo}
         if route == ('GET', '/api/queue'):
             return queue_status(db)
@@ -229,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.applicant_answers(db, body.get('code'))
         if route == ('POST', '/api/join'):
             number, name = body.get('id'), body.get('name')
-            if type(number) is not int or not 1 <= number <= self.server.judges:
+            if type(number) is not int or not 1 <= number <= 99:
                 raise RequestError('請選擇有效的考官編號。')
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
                 raise RequestError('請填寫 1 至 40 字的考官姓名。')
@@ -237,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with db:
                     db.execute('BEGIN IMMEDIATE')
+                    if number > judge_count(db):
+                        raise RequestError('請選擇有效的考官編號。')
                     if not self.server.demo:
                         invite = body.get('invite')
                         registered = db.execute('SELECT digest FROM judge_invites WHERE judge=?', (number,)).fetchone()
@@ -256,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
         if self.path in ('/api/results', '/api/import', '/api/release', '/api/queue',
-                         '/api/applicant-code', '/api/judge-invite'):
+                         '/api/applicant-code', '/api/judge-invite', '/api/judge-slots'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             if route == ('POST', '/api/import') and isinstance(body.get('csv'), str):
@@ -277,12 +284,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.update_queue(db, body)
             if route == ('POST', '/api/applicant-code'):
                 return self.manage_applicant_code(db, body)
+            if route == ('POST', '/api/judge-slots'):
+                return self.update_judge_slots(db, body.get('count'))
             if route == ('POST', '/api/judge-invite'):
                 number = body.get('judge')
-                if type(number) is not int or not 1 <= number <= self.server.judges:
+                if type(number) is not int or not 1 <= number <= 99:
                     raise RequestError('請選擇有效的考官編號。')
                 invite = secrets.token_urlsafe(32)
                 with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if number > judge_count(db):
+                        raise RequestError('請選擇有效的考官編號。')
                     db.execute('INSERT INTO judge_invites VALUES (?, ?) '
                                'ON CONFLICT(judge) DO UPDATE SET digest=excluded.digest',
                                (number, hashlib.sha256(invite.encode('ascii')).hexdigest()))
@@ -324,6 +336,18 @@ class Handler(BaseHTTPRequestHandler):
             if not cursor.rowcount:
                 raise RequestError('考官裝置已變更，請重新進入。', 401)
         return {'ok': True}
+
+    def update_judge_slots(self, db, count):
+        if type(count) is not int or not 1 <= count <= 99:
+            raise RequestError('考官名額須為 1 至 99 位。')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            used = db.execute('SELECT MAX(id) FROM judges').fetchone()[0]
+            if used is not None and used > count:
+                raise RequestError(f'{used} 號考官已登記，名額至少須保留到 {used} 位。', 409)
+            db.execute('UPDATE settings SET judges=?', (count,))
+            db.execute('DELETE FROM judge_invites WHERE judge>?', (count,))
+        return {'count': count}
 
     def applicant_answers(self, db, entered):
         error = '驗證碼無效。請確認輸入內容，或向招生工作人員查詢。'
@@ -429,20 +453,20 @@ class Handler(BaseHTTPRequestHandler):
                      for i in range(len(ITEMS))] if entries else None
             total = sum(sum(entry['scores']) for entry in entries) / len(entries) if entries else None
             applicants.append(dict(row) | {'reviews': entries, 'means': means, 'total': total})
-        return {'judges': judges, 'applicants': applicants, 'queues': queue_status(db)}
+        return {'judges': judges, 'applicants': applicants, 'queues': queue_status(db), 'judgeCount': judge_count(db)}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', default=8000, type=int)
-    parser.add_argument('--judges', default=3, type=int)
+    parser.add_argument('--judges', type=int, help='新場次初始名額，可在招生管理中調整')
     parser.add_argument('--score-max', default=10, type=int)
     parser.add_argument('--db', type=Path)
     parser.add_argument('--applicant-fields', type=Path, help='應試者可查閱的問卷欄位標題 JSON 陣列')
     parser.add_argument('--demo', action='store_true')
     args = parser.parse_args()
-    if not 1 <= args.judges <= 99 or not 2 <= args.score_max <= 100:
+    if (args.judges is not None and not 1 <= args.judges <= 99) or not 2 <= args.score_max <= 100:
         parser.error('考官人數須為 1–99，單項滿分須為 2–100。')
     applicant_fields = []
     if args.applicant_fields:
@@ -472,17 +496,16 @@ def main():
             for row in old_codes:
                 db.execute('UPDATE applicant_codes SET code=? WHERE applicant=?',
                            (new_applicant_code(db), row['applicant']))
-        db.execute('CREATE TABLE IF NOT EXISTS settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
-        config = db.execute('SELECT score_max, judges FROM settings').fetchone()
-        if config and tuple(config) != (args.score_max, args.judges):
-            parser.error('此資料庫已固定評分尺度和考官人數。請使用原設定或另開資料庫。')
-        if not config:
-            with db:
-                db.execute('INSERT INTO settings VALUES (?, ?)', (args.score_max, args.judges))
-            if args.demo:
-                store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
+            db.execute('CREATE TABLE IF NOT EXISTS settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
+            config = db.execute('SELECT score_max FROM settings').fetchone()
+            if config and config['score_max'] != args.score_max:
+                parser.error('此資料庫已固定評分尺度。請使用原設定或另開資料庫。')
+            if not config:
+                db.execute('INSERT INTO settings VALUES (?, ?)', (args.score_max, args.judges or (3 if args.demo else 0)))
+        if not config and args.demo:
+            store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
-        server.db_path, server.judges, server.score_max = args.db, args.judges, args.score_max
+        server.db_path, server.score_max = args.db, args.score_max
         server.demo = args.demo
         server.applicant_fields = frozenset(applicant_fields)
         server.code_limit = CodeAttemptLimit()

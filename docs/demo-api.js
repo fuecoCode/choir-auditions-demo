@@ -36,7 +36,8 @@ async function demoFetch(url, options = {}) {
     localStorage.setItem(demoKey, JSON.stringify(state));
     return reply(data);
   }
-  const slots = [1, 2, 3].map(id => ({ id, taken: false }));
+  const judgeCount = state.judgeCount ?? 3;
+  const slots = Array.from({ length: judgeCount }, (_, i) => ({ id: i + 1, taken: false }));
   const judges = slots.map(({ id }) => ({ id, name: state.judges[id] || '展示考官 ' + id }));
   const summarize = person => {
     const reviews = judges.flatMap(judge => {
@@ -77,9 +78,18 @@ async function demoFetch(url, options = {}) {
     state.codes[person.id] = result.code;
     return save(result);
   }
-  if (route === 'results' || route === 'queue') {
+  if (route === 'results' || route === 'queue' || route === 'judge-slots') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
-    if (route === 'results') return reply({ judges, applicants: seed.applicants.map(summarize), queues: state.queues });
+    if (route === 'results') return reply({ judges, applicants: seed.applicants.map(summarize), queues: state.queues, judgeCount });
+    if (route === 'judge-slots') {
+      const count = payload?.count;
+      if (!Number.isInteger(count) || count < 1 || count > 99) return error('考官名額須為 1 至 99 位。');
+      const used = Math.max(0, ...Object.keys(state.judges).map(Number),
+        ...Object.keys(state.reviews).map(key => Number(key.split(':')[1])));
+      if (used > count) return error(used + ' 號考官已登記或已有評分，請保留其名額。', 409);
+      state.judgeCount = count;
+      return save({ count });
+    }
     const queue = state.queues[payload.stage];
     if (!queue) return error('請選擇關卡。');
     if (payload.current != null && payload.current === payload.next) return error('目前與下一個號碼須不同。');

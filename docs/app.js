@@ -108,6 +108,10 @@ judgeTab.onclick = () => { if (mayLeave()) show('judge'); };
 adminTab.onclick = () => { if (mayLeave()) show('admin'); };
 
 function showJoin() {
+  if (config.slots.length === 0) {
+    app.replaceChildren(heading('招生評分', '請等招生管理人員設定考官名額。'));
+    return;
+  }
   const invitation = new URLSearchParams(location.hash.slice(1));
   const invite = invitation.get('invite');
   if (!config.demo && !invite) {
@@ -520,8 +524,25 @@ function judgeInviteControls() {
     element('p', { className: 'muted' }, '請私下交付連結，每個連結限登記一次。'), form));
 }
 
-function showResults({ judges, applicants, queues }) {
-  const completed = applicants.filter(person => person.reviews.length === config.slots.length).length;
+function judgeSlotControls(judgeCount) {
+  const count = element('input', {
+    type: 'number', inputMode: 'numeric', min: 1, max: 99, step: 1, required: true, value: judgeCount || '',
+  });
+  return panel(element('h2', {}, '考官名額'),
+    element('p', { className: 'muted' }, '目前 ' + (judgeCount ? judgeCount + ' 位' : '尚未設定') +
+      '。名額會影響總表的評齊判定。'),
+    formWith(async () => {
+      if (count.valueAsNumber < judgeCount &&
+          !confirm('要減少考官名額嗎？移除編號的未使用邀請將失效。')) return;
+      await api('judge-slots', adminKey, { count: count.valueAsNumber });
+      if (tab === 'admin') await show('admin');
+      notify('考官名額已更新');
+    }, label('考官人數（1–99）', count), submit('儲存考官名額')));
+}
+
+function showResults({ judges, applicants, queues, judgeCount = config.slots.length }) {
+  const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
+  const completed = applicants.filter(isComplete).length;
   const order = element('select', {},
     option('total', '綜合分數'), config.items.map((item, i) => option(i, item)), option('id', '應試編號'));
   const filter = element('select', {}, option('all', '全部'), option('complete', '已評齊'), option('incomplete', '尚未評齊'));
@@ -532,14 +553,14 @@ function showResults({ judges, applicants, queues }) {
   function renderTable() {
     const key = order.value;
     const people = [...applicants].sort((a, b) => key === 'id' ? a.id - b.id :
-      Number(b.reviews.length === config.slots.length) - Number(a.reviews.length === config.slots.length) ||
+      Number(isComplete(b)) - Number(isComplete(a)) ||
       (rating(b, key) ?? -1) - (rating(a, key) ?? -1) || a.id - b.id);
     let rank = 0;
     let eligible = 0;
     let preceding = null;
     exportRows = [];
     for (const person of people) {
-      const complete = person.reviews.length === config.slots.length;
+      const complete = isComplete(person);
       const score = rating(person, key);
       let place = '—';
       if (key !== 'id' && complete) {
@@ -551,7 +572,7 @@ function showResults({ judges, applicants, queues }) {
       if (filter.value === 'complete' && !complete || filter.value === 'incomplete' && complete) continue;
       exportRows.push([place, number(person.id), person.name,
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
-        person.total?.toFixed(2) ?? '—', person.reviews.length + ' / ' + config.slots.length]);
+        person.total?.toFixed(2) ?? '—', person.reviews.length + ' / ' + judgeCount]);
     }
     region.replaceChildren(exportRows.length ? dataTable(headers, exportRows) : element('p', {}, '沒有符合條件的評分資料。'));
   }
@@ -590,14 +611,14 @@ function showResults({ judges, applicants, queues }) {
   app.replaceChildren(heading('招生管理', '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者'),
     element('div', { className: 'row' }, button('更新總表', () => show()),
       button('退出管理', () => { adminKey = ''; sessionStorage.removeItem('choir-admin'); show(); }, 'right')),
-    queueControls(applicants, queues), applicantCodeControls(applicants),
+    judgeSlotControls(judgeCount), queueControls(applicants, queues), applicantCodeControls(applicants),
     config.staticDemo ? null : panel(importer), panel(element('h2', {}, '評分總表'),
       element('p', { className: 'muted' }, '各項取已提交考官的平均，綜合分數為五項平均分相加。考官全數提交後列入名次，同分並列。'),
       element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
       region, element('div', { className: 'row metrics' },
         button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
         button('下載考官明細', () => download('考官評分明細.csv', [detailHeaders, ...detailRows])))),
-    panel(detail), config.demo ? null : judgeInviteControls(), config.staticDemo ? null : panel(devices));
+    panel(detail), config.demo || !judgeCount ? null : judgeInviteControls(), config.staticDemo ? null : panel(devices));
 }
 
 show();
