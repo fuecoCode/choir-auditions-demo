@@ -85,3 +85,25 @@ th { background: #eaf1eb; }
 }
 
 #applicant-form[hidden] { display: none; }
+
+.brand { color: inherit; text-decoration: none; }
+.site-nav { gap: .25rem; }
+.site-nav a, .action-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: .45rem .75rem;
+  color: var(--green);
+  text-decoration: none;
+  border-radius: .65rem;
+  font-weight: 680;
+}
+.site-nav a[aria-current="page"] { background: #e8f2eb; }
+.action-link { border: 1px solid var(--line); }
+.action-link.primary { color: white; background: var(--green); border-color: var(--green); }
+.home { max-width: 62rem; }
+.home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.home-card { margin: 0; display: flex; flex-direction: column; }
+.home-card .row { margin-top: auto; }
+main > nav + #app { margin-top: 1.25rem; }
+@media (max-width: 620px) { .home-grid { grid-template-columns: 1fr; } .site-nav a { padding-inline: .5rem; } }

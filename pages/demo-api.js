@@ -1,5 +1,4 @@
 const demoKey = 'choir-pages-demo-v1';
-const demoCodeAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 async function demoFetch(url, options = {}) {
   const route = url.replace(/^\/api\//, '');
@@ -8,25 +7,6 @@ async function demoFetch(url, options = {}) {
   const token = auth?.replace(/^Bearer /, '');
   const seed = window.choirDemo;
   const state = JSON.parse(localStorage.getItem(demoKey)) || structuredClone(seed.state);
-  state.codes ??= { ...seed.state.codes };
-  function newCode() {
-    let code;
-    do {
-      const random = crypto.getRandomValues(new Uint8Array(6));
-      code = Array.from(random, value => demoCodeAlphabet[value % demoCodeAlphabet.length]).join('');
-    } while (Object.values(state.codes).includes(code) || Object.values(seed.state.codes).includes(code));
-    return code;
-  }
-  let codesMigrated = false;
-  for (const [index, applicant] of seed.applicants.entries()) {
-    const code = state.codes[applicant.id];
-    if (typeof code === 'string' && code.length !== 6) {
-      const original = 'ABCDEFGHJKLMNPQ' + demoCodeAlphabet[index];
-      state.codes[applicant.id] = code === original ? seed.state.codes[applicant.id] : newCode();
-      codesMigrated = true;
-    }
-  }
-  if (codesMigrated) localStorage.setItem(demoKey, JSON.stringify(state));
   const reply = (data, status = 200) => new Response(JSON.stringify(data), {
     status, headers: { 'Content-Type': 'application/json' },
   });
@@ -50,32 +30,19 @@ async function demoFetch(url, options = {}) {
   };
 
   if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true });
-  if (route === 'join' && slots.some(slot => slot.id === payload.id) && payload.name.trim()) {
+  if (route === 'join' && slots.some(slot => slot.id === payload?.id) && payload.name?.trim()) {
+    if (payload.password !== 'demo') return error('面試官密碼有誤。', 401);
     state.judges[payload.id] = payload.name.trim();
-    return save({ token: 'judge-' + payload.id });
+    return save({ token: 'staff-judge-' + payload.id });
   }
   if (route === 'queue' && !payload) return reply(state.queues);
   if (route === 'applicant') {
-    const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : '';
-    const person = seed.applicants.find(applicant => code && state.codes[applicant.id] === code);
-    if (!person) return error('驗證碼無效。請確認輸入內容，或向招生工作人員查詢。', 401);
+    const id = typeof payload?.id === 'string' && /^[0-9]{1,9}$/.test(payload.id.trim()) ? Number(payload.id) : null;
+    const matchName = value => value.trim().normalize('NFKC').toLowerCase();
+    const person = seed.applicants.find(applicant => applicant.id === id &&
+      typeof payload?.name === 'string' && matchName(applicant.name) === matchName(payload.name));
+    if (!person) return error('序號或姓名不符。請使用報名時填寫的姓名或暱稱。', 401);
     return reply({ id: person.id, name: person.name, answers: person.answers });
-  }
-  if (route === 'applicant-code') {
-    if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
-    const person = seed.applicants.find(applicant => applicant.id === payload?.applicant);
-    if (!person) return error('名單中找不到這位應試者。', 404);
-    const result = { id: person.id, name: person.name, code: state.codes[person.id] ?? null };
-    if (payload.action === 'lookup') return reply(result);
-    if (payload.action === 'issue') {
-      result.code = newCode();
-    } else if (payload.action === 'revoke') {
-      result.code = null;
-    } else {
-      return error('請選擇有效的驗證碼操作。');
-    }
-    state.codes[person.id] = result.code;
-    return save(result);
   }
   if (route === 'results' || route === 'queue' || route === 'judge-slots') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
@@ -95,7 +62,7 @@ async function demoFetch(url, options = {}) {
     state.queues[payload.stage] = { current: payload.current, next: payload.next };
     return save(state.queues[payload.stage]);
   }
-  const judge = judges.find(person => token === 'judge-' + person.id);
+  const judge = judges.find(person => token === 'staff-judge-' + person.id);
   if (!judge || !state.judges[judge.id]) return error('請先登記考官。', 401);
   if (route === 'roster') return reply({ judge, applicants: seed.applicants.map(person => ({
     ...person, review: state.reviews[person.id + ':' + judge.id] || null,

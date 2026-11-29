@@ -11,13 +11,17 @@
 </head>
 <body>
   <header><div class="bar">
-    <div class="brand"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</div>
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
+    <nav class="site-nav" aria-label="網站導覽"><a href="/">首頁</a><a href="/staff">工作人員</a><a href="/applicant" aria-current="page">面試者</a><a href="/queue">現場叫號</a></nav>
   </div></header>
   <main class="queue-page">
     <h1>我的問卷回覆</h1>
     <form id="applicant-form" class="panel stack narrow">
-      <label>問卷驗證碼
-        <input id="applicant-code" type="text" required minlength="6" maxlength="6" pattern="[A-Za-z0-9]{6}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="例如 ABCD22">
+      <label>受試序號
+        <input id="applicant-number" required maxlength="9" pattern="[0-9]{1,9}" inputmode="numeric" placeholder="例如 01">
+      </label>
+      <label>報名姓名或暱稱
+        <input id="applicant-input-name" required maxlength="200" autocomplete="name">
       </label>
       <button class="primary" type="submit">查看我的問卷</button>
     </form>

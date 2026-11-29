@@ -1,5 +1,6 @@
 const form = document.querySelector('#applicant-form');
-const input = document.querySelector('#applicant-code');
+const numberInput = document.querySelector('#applicant-number');
+const nameInput = document.querySelector('#applicant-input-name');
 const status = document.querySelector('#applicant-status');
 const details = document.querySelector('#applicant-details');
 const heading = document.querySelector('#applicant-name');
@@ -20,10 +21,10 @@ form.onsubmit = async event => {
   try {
     const response = await fetch('/api/applicant', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: input.value }), cache: 'no-store',
+      body: JSON.stringify({ id: numberInput.value, name: nameInput.value }), cache: 'no-store',
     });
     if (response.status === 401) {
-      status.textContent = '驗證碼無效。請確認輸入內容，或向招生工作人員查詢。';
+      status.textContent = '序號或姓名不符。請使用報名時填寫的姓名或暱稱。';
       return;
     }
     if (response.status === 429) {
@@ -40,7 +41,7 @@ form.onsubmit = async event => {
       value.textContent = answer || '—';
       answers.append(title, value);
     }
-    input.value = '';
+    form.reset();
     form.hidden = true;
     details.hidden = false;
     status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
@@ -55,5 +56,5 @@ document.querySelector('#applicant-close').onclick = () => {
   clearAnswers();
   status.textContent = '';
   form.hidden = false;
-  input.focus();
+  numberInput.focus();
 };

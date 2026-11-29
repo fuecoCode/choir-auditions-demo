@@ -22,12 +22,11 @@ ITEMS = ['音準', '音色', '音感', '視譜', '節奏感']
 NOTES = ['最低音', '最高音', '聲部', '總評', '備註']
 MAX_PHOTO_BYTES = 2_000_000
 QUEUE_STAGES = ('interview', 'audition')
-CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
-CODE_LENGTH = 6
-CODE_WINDOW_SECONDS = 60
-CODE_ATTEMPTS_PER_IP = 15
-CODE_ATTEMPTS_TOTAL = 300
-ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+LOGIN_WINDOW_SECONDS = 60
+LOGIN_ATTEMPTS_PER_IP = 15
+LOGIN_ATTEMPTS_TOTAL = 300
+ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
+          '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
           '/applicant': ('applicant.html', 'text/html'), '/applicant.js': ('applicant.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
@@ -69,14 +68,7 @@ def parse_roster(source):
     return list(applicants.values())
 
 
-def new_applicant_code(db):
-    while True:
-        code = ''.join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
-        if db.execute('SELECT 1 FROM applicant_codes WHERE code=?', (code,)).fetchone() is None:
-            return code
-
-
-class CodeAttemptLimit:
+class LoginAttemptLimit:
     def __init__(self):
         self.lock = threading.Lock()
         self.window = 0
@@ -86,12 +78,12 @@ class CodeAttemptLimit:
     def allow(self, ip):
         with self.lock:
             now = time.monotonic()
-            if now >= self.window + CODE_WINDOW_SECONDS:
+            if now >= self.window + LOGIN_WINDOW_SECONDS:
                 self.window = now
                 self.by_ip.clear()
                 self.total = 0
             attempts = self.by_ip.get(ip, 0)
-            if attempts >= CODE_ATTEMPTS_PER_IP or self.total >= CODE_ATTEMPTS_TOTAL:
+            if attempts >= LOGIN_ATTEMPTS_PER_IP or self.total >= LOGIN_ATTEMPTS_TOTAL:
                 return False
             self.by_ip[ip] = attempts + 1
             self.total += 1
@@ -103,18 +95,13 @@ def store_roster(db, source):
     with db:
         db.execute('BEGIN IMMEDIATE')
         for number, name, answers in roster:
-            previous = db.execute('SELECT name, answers FROM applicants WHERE id=?', (number,)).fetchone()
+            previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
             scored = db.execute('SELECT 1 FROM reviews WHERE applicant=? LIMIT 1', (number,)).fetchone()
             photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=?', (number,)).fetchone()
-            code = db.execute('SELECT code FROM applicant_codes WHERE applicant=?', (number,)).fetchone()
-            if previous and previous[0] != name and (scored or photographed or code):
-                raise ValueError(f'編號 {number} 已有評分、照片或驗證碼，匯入資料的姓名與原資料不同。')
+            if previous and previous[0] != name and (scored or photographed):
+                raise ValueError(f'編號 {number} 已有評分或照片，匯入資料的姓名與原資料不同。')
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
-            if code is None:
-                db.execute('INSERT INTO applicant_codes VALUES (?, ?)', (number, new_applicant_code(db)))
-            elif code['code'] is not None and previous['answers'] != answers:
-                db.execute('UPDATE applicant_codes SET code=? WHERE applicant=?', (new_applicant_code(db), number))
     return len(roster)
 
 
@@ -132,9 +119,6 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS judge_invites(judge INTEGER PRIMARY KEY, digest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS applicant_photos(
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id), jpeg BLOB NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS applicant_codes(
-        applicant INTEGER PRIMARY KEY REFERENCES applicants(id), code TEXT UNIQUE
     );
     CREATE TABLE IF NOT EXISTS stage_queues(
         stage TEXT PRIMARY KEY CHECK(stage IN ('interview', 'audition')),
@@ -229,16 +213,23 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('GET', '/api/queue'):
             return queue_status(db)
         if route == ('POST', '/api/applicant'):
-            if not self.server.code_limit.allow(self.client_address[0]):
+            if not self.server.applicant_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            return self.applicant_answers(db, body.get('code'))
+            return self.applicant_answers(db, body.get('id'), body.get('name'))
         if route == ('POST', '/api/join'):
             number, name = body.get('id'), body.get('name')
             if type(number) is not int or not 1 <= number <= 99:
                 raise RequestError('請選擇有效的考官編號。')
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
                 raise RequestError('請填寫 1 至 40 字的考官姓名。')
-            judge_token = secrets.token_urlsafe(32)
+            if not self.server.staff_limit.allow(self.client_address[0]):
+                raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
+            password = body.get('password')
+            if not isinstance(password, str) or not hmac.compare_digest(
+                password.encode(), self.server.judge_password.encode()
+            ):
+                raise RequestError('面試官密碼有誤。', 401)
+            judge_token = 'staff:' + secrets.token_urlsafe(32)
             try:
                 with db:
                     db.execute('BEGIN IMMEDIATE')
@@ -263,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
         if self.path in ('/api/results', '/api/import', '/api/release', '/api/queue',
-                         '/api/applicant-code', '/api/judge-invite', '/api/judge-slots'):
+                         '/api/judge-invite', '/api/judge-slots'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             if route == ('POST', '/api/import') and isinstance(body.get('csv'), str):
@@ -282,8 +273,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.results(db)
             if route == ('POST', '/api/queue'):
                 return self.update_queue(db, body)
-            if route == ('POST', '/api/applicant-code'):
-                return self.manage_applicant_code(db, body)
             if route == ('POST', '/api/judge-slots'):
                 return self.update_judge_slots(db, body.get('count'))
             if route == ('POST', '/api/judge-invite'):
@@ -304,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         if not photo_path and route not in (('GET', '/api/roster'), ('POST', '/api/review')):
             raise RequestError('找不到頁面。', 404)
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
-        if not judge or token.startswith('released:'):
+        if not judge or not token.startswith('staff:'):
             raise RequestError('請先選擇考官編號及填寫姓名。', 401)
         if photo_path:
             return self.photo(db, int(photo_path[1]), token, body)
@@ -349,41 +338,18 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('DELETE FROM judge_invites WHERE judge>?', (count,))
         return {'count': count}
 
-    def applicant_answers(self, db, entered):
-        error = '驗證碼無效。請確認輸入內容，或向招生工作人員查詢。'
-        if not isinstance(entered, str) or len(entered) > 30:
+    def applicant_answers(self, db, number, name):
+        error = '序號或姓名不符。請使用報名時填寫的姓名或暱稱。'
+        if (not isinstance(number, str) or not re.fullmatch(r'[0-9]{1,9}', number.strip())
+                or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200):
             raise RequestError(error, 401)
-        code = entered.strip().upper()
-        if len(code) != CODE_LENGTH or any(char not in CODE_ALPHABET for char in code):
-            raise RequestError(error, 401)
-        record = db.execute(
-            'SELECT a.id, a.name, a.answers FROM applicant_codes c JOIN applicants a ON a.id=c.applicant '
-            'WHERE c.code=?', (code,)).fetchone()
-        if record is None or not self.server.applicant_fields:
+        record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (int(number),)).fetchone()
+        match_name = lambda value: unicodedata.normalize('NFKC', value.strip()).casefold()
+        if record is None or not self.server.applicant_fields or match_name(record['name']) != match_name(name):
             raise RequestError(error, 401)
         answers = [[label, value] for label, value in json.loads(record['answers'])
                    if label in self.server.applicant_fields]
         return {'id': record['id'], 'name': record['name'], 'answers': answers}
-
-    def manage_applicant_code(self, db, body):
-        applicant, action = body.get('applicant'), body.get('action')
-        if type(applicant) is not int or not 1 <= applicant <= 999_999_999 or action not in ('lookup', 'issue', 'revoke'):
-            raise RequestError('請選擇應試者和操作。')
-        if action != 'revoke' and not self.server.applicant_fields:
-            raise RequestError('請先在伺服器設定應試者可查閱的問卷欄位。')
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute(
-                'SELECT a.name, c.code FROM applicants a LEFT JOIN applicant_codes c ON a.id=c.applicant WHERE a.id=?',
-                (applicant,)).fetchone()
-            if row is None:
-                raise RequestError('名單中找不到這位應試者。', 404)
-            code = row['code']
-            if action != 'lookup':
-                code = new_applicant_code(db) if action == 'issue' else None
-                db.execute('INSERT INTO applicant_codes VALUES (?, ?) ON CONFLICT(applicant) DO UPDATE SET '
-                           'code=excluded.code', (applicant, code))
-        return {'id': applicant, 'name': row['name'], 'code': code}
 
     def photo(self, db, applicant, token, body):
         if self.command == 'GET':
@@ -487,15 +453,8 @@ def main():
         initialize(db)
         with db:
             db.execute('BEGIN IMMEDIATE')
-            missing_codes = db.execute('SELECT id FROM applicants WHERE id NOT IN '
-                                       '(SELECT applicant FROM applicant_codes)').fetchall()
-            for row in missing_codes:
-                db.execute('INSERT INTO applicant_codes VALUES (?, ?)', (row['id'], new_applicant_code(db)))
-            old_codes = db.execute('SELECT applicant FROM applicant_codes WHERE length(code) != ?',
-                                   (CODE_LENGTH,)).fetchall()
-            for row in old_codes:
-                db.execute('UPDATE applicant_codes SET code=? WHERE applicant=?',
-                           (new_applicant_code(db), row['applicant']))
+            db.execute("UPDATE judges SET token='released:' || lower(hex(randomblob(32))) "
+                       "WHERE token NOT LIKE 'staff:%' AND token NOT LIKE 'released:%'")
             db.execute('CREATE TABLE IF NOT EXISTS settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
             config = db.execute('SELECT score_max FROM settings').fetchone()
             if config and config['score_max'] != args.score_max:
@@ -508,11 +467,15 @@ def main():
         server.db_path, server.score_max = args.db, args.score_max
         server.demo = args.demo
         server.applicant_fields = frozenset(applicant_fields)
-        server.code_limit = CodeAttemptLimit()
+        server.applicant_limit = LoginAttemptLimit()
+        server.staff_limit = LoginAttemptLimit()
+        server.judge_password = 'demo' if args.demo else os.environ.get('CHOIR_JUDGE_PASSWORD') or secrets.token_urlsafe(18)
         server.admin_key = os.environ.get('CHOIR_ADMIN_KEY') or ('demo' if args.demo else secrets.token_urlsafe(18))
         print(f'招生評分系統 http://{args.host}:{server.server_port}', flush=True)
         if args.demo or not os.environ.get('CHOIR_ADMIN_KEY'):
             print(f'管理密碼：{server.admin_key}', flush=True)
+        if args.demo or not os.environ.get('CHOIR_JUDGE_PASSWORD'):
+            print(f'面試官密碼：{server.judge_password}', flush=True)
         server.serve_forever()
 
 
