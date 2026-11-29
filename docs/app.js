@@ -244,15 +244,17 @@ function showReview(judge, person) {
     value: person.review?.notes[index] ?? '', maxLength: 1000,
     placeholder: ['例如 C3', '例如 G4', '例如 Tenor 1'][index] ?? '',
   }));
-  const scores = config.items.map((title, index) => element('input', {
-    type: 'number', min: 1, max: config.max, step: 1, inputMode: 'numeric',
-    value: person.review?.scores[index] ?? '', required: true,
-  }));
+  const scores = config.items.map((_, index) => {
+    const select = element('select', { required: true }, option('', '請選'),
+      Array.from({ length: config.max }, (_, i) => option(i + 1, String(i + 1))));
+    select.value = String(person.review?.scores[index] ?? '');
+    return select;
+  });
   const total = element('output', { className: 'summary' });
   const save = submit(person.review ? '更新評分' : '儲存評分');
   const form = formWith(async () => {
     await api('review', judgeToken, {
-      applicant: person.id, scores: scores.map(input => input.valueAsNumber),
+      applicant: person.id, scores: scores.map(select => Number(select.value)),
       notes: notes.map(input => input.value.trim()),
     });
     dirty = false;
@@ -263,7 +265,7 @@ function showReview(judge, person) {
   ...notes.slice(2).map((field, i) => label(config.notes[i + 2], field)), save);
   function updateTotal() {
     const ready = scores.every(field => field.validity.valid);
-    total.textContent = ready ? '合計 ' + scores.reduce((sum, field) => sum + field.valueAsNumber, 0) +
+    total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +
       ' / ' + config.max * scores.length : '填完五項後顯示合計';
   }
   form.oninput = () => { dirty = true; updateTotal(); };
