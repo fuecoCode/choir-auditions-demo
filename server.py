@@ -28,7 +28,8 @@ LOGIN_ATTEMPTS_TOTAL = 300
 ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
-          '/applicant': ('applicant.html', 'text/html'), '/applicant.js': ('applicant.js', 'text/javascript'),
+          '/applicant': ('applicant.html', 'text/html'), '/applicant/': ('applicant.html', 'text/html'),
+          '/applicant.js': ('applicant.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
 
 

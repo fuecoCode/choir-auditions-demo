@@ -37,7 +37,7 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
     content = (public / filename).read_text(encoding='utf-8')
     if filename.endswith('.html'):
         for path, target in {'/': 'index.html', '/staff': 'staff.html', '/queue': 'queue.html',
-                             '/applicant': 'applicant.html', '/style.css': 'style.css'}.items():
+                             '/applicant/': 'applicant/', '/style.css': 'style.css'}.items():
             content = content.replace(f'href="{path}"', f'href="{target}"')
         content = content.replace('  <script src="/', '  <script src="demo-api.js" defer></script>\n  <script src="')
         content = content.replace('</header>', '''</header>
@@ -52,7 +52,6 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
         content = content.replace("fetch('/api/", "demoFetch('/api/")
     if filename == 'app.js':
         content = content.replace("href: '/queue'", "href: 'queue.html'")
-        content = content.replace("href: '/applicant'", "href: 'applicant.html'")
         content = content.replace("new URL('/queue', location.origin)", "new URL('queue.html', location.href)")
         content = content.replace("panel(importer),", "config.staticDemo ? null : panel(importer),")
         content = content.replace("panel(devices)", "config.staticDemo ? null : panel(devices)")
@@ -66,3 +65,9 @@ for page in ('index.html', 'staff.html', 'queue.html', 'applicant.html'):
     for name, revision in assets.items():
         html = html.replace(f'"{name}"', f'"{name}?v={revision}"')
     path.write_text(html, encoding='utf-8')
+
+applicant_page = docs / 'applicant'
+applicant_page.mkdir(exist_ok=True)
+applicant_html = (docs / 'applicant.html').read_text(encoding='utf-8')
+(applicant_page / 'index.html').write_text(
+    applicant_html.replace('<head>', '<head>\n  <base href="../">', 1), encoding='utf-8')
