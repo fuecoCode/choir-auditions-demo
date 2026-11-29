@@ -476,7 +476,7 @@ function applicantCodeControls(applicants) {
         return;
       }
       identity.textContent = number(result.id) + ' · ' + result.name;
-      code.value = result.code.match(/.{4}/g).join('-');
+      code.value = result.code;
       share.hidden = false;
     } catch (error) {
       notify(error.message);

@@ -17,7 +17,7 @@
     <h1>我的問卷回覆</h1>
     <form id="applicant-form" class="panel stack narrow">
       <label>問卷驗證碼
-        <input id="applicant-code" type="text" required maxlength="30" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="例如 ABCD-EFGH-JKLM-NPQR">
+        <input id="applicant-code" type="text" required minlength="6" maxlength="6" pattern="[A-Za-z0-9]{6}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="例如 ABCD22">
       </label>
       <button class="primary" type="submit">查看我的問卷</button>
     </form>

@@ -25,7 +25,7 @@ reviews = {
     ]
     for judge, scores in enumerate(entries, start=1)
 }
-codes = {person['id']: 'ABCDEFGHJKLMNPQ' + CODE_ALPHABET[i]
+codes = {person['id']: 'ABCD2' + CODE_ALPHABET[i]
          for i, person in enumerate(applicants)}
 seed = {'items': ITEMS, 'notes': NOTES, 'applicants': applicants, 'state': {
     'codes': codes,
@@ -48,7 +48,6 @@ for filename in ('index.html', 'queue.html', 'applicant.html', 'app.js', 'queue.
   </div>''')
     if filename == 'applicant.html':
         example = codes[applicants[0]['id']]
-        example = '-'.join(example[i:i+4] for i in range(0, len(example), 4))
         content = content.replace('<h1>我的問卷回覆</h1>',
                                   f'<h1>我的問卷回覆</h1>\n    <p>測試驗證碼 <strong>{example}</strong></p>')
     if filename.endswith('.js'):

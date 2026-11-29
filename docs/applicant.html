@@ -7,8 +7,8 @@
   <meta name="referrer" content="no-referrer">
   <title>我的問卷回覆 · G 大調合唱團</title>
   <link rel="stylesheet" href="style.css?v=fc74db7e8d64">
-  <script src="demo-api.js?v=abd949131c83" defer></script>
-  <script src="applicant.js?v=4a3e114a6110" defer></script>
+  <script src="demo-api.js?v=eadd2bab31e0" defer></script>
+  <script src="applicant.js?v=333934bb2091" defer></script>
 </head>
 <body>
   <header><div class="bar">
@@ -20,10 +20,10 @@
   </div>
   <main class="queue-page">
     <h1>我的問卷回覆</h1>
-    <p>測試驗證碼 <strong>ABCD-EFGH-JKLM-NPQ2</strong></p>
+    <p>測試驗證碼 <strong>ABCD22</strong></p>
     <form id="applicant-form" class="panel stack narrow">
       <label>問卷驗證碼
-        <input id="applicant-code" type="text" required maxlength="30" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="例如 ABCD-EFGH-JKLM-NPQR">
+        <input id="applicant-code" type="text" required minlength="6" maxlength="6" pattern="[A-Za-z0-9]{6}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="例如 ABCD22">
       </label>
       <button class="primary" type="submit">查看我的問卷</button>
     </form>

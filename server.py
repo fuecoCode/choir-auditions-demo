@@ -10,6 +10,8 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
 import unicodedata
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +23,10 @@ NOTES = ['最低音', '最高音', '聲部', '總評', '備註']
 MAX_PHOTO_BYTES = 2_000_000
 QUEUE_STAGES = ('interview', 'audition')
 CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
-CODE_LENGTH = 16
+CODE_LENGTH = 6
+CODE_WINDOW_SECONDS = 60
+CODE_ATTEMPTS_PER_IP = 15
+CODE_ATTEMPTS_TOTAL = 300
 ASSETS = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
           '/applicant': ('applicant.html', 'text/html'), '/applicant.js': ('applicant.js', 'text/javascript'),
@@ -64,8 +69,33 @@ def parse_roster(source):
     return list(applicants.values())
 
 
-def new_applicant_code():
-    return ''.join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+def new_applicant_code(db):
+    while True:
+        code = ''.join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+        if db.execute('SELECT 1 FROM applicant_codes WHERE code=?', (code,)).fetchone() is None:
+            return code
+
+
+class CodeAttemptLimit:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.window = 0
+        self.by_ip = {}
+        self.total = 0
+
+    def allow(self, ip):
+        with self.lock:
+            now = time.monotonic()
+            if now >= self.window + CODE_WINDOW_SECONDS:
+                self.window = now
+                self.by_ip.clear()
+                self.total = 0
+            attempts = self.by_ip.get(ip, 0)
+            if attempts >= CODE_ATTEMPTS_PER_IP or self.total >= CODE_ATTEMPTS_TOTAL:
+                return False
+            self.by_ip[ip] = attempts + 1
+            self.total += 1
+            return True
 
 
 def store_roster(db, source):
@@ -82,9 +112,9 @@ def store_roster(db, source):
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
             if code is None:
-                db.execute('INSERT INTO applicant_codes VALUES (?, ?)', (number, new_applicant_code()))
+                db.execute('INSERT INTO applicant_codes VALUES (?, ?)', (number, new_applicant_code(db)))
             elif code['code'] is not None and previous['answers'] != answers:
-                db.execute('UPDATE applicant_codes SET code=? WHERE applicant=?', (new_applicant_code(), number))
+                db.execute('UPDATE applicant_codes SET code=? WHERE applicant=?', (new_applicant_code(db), number))
     return len(roster)
 
 
@@ -194,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('GET', '/api/queue'):
             return queue_status(db)
         if route == ('POST', '/api/applicant'):
+            if not self.server.code_limit.allow(self.client_address[0]):
+                raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
             return self.applicant_answers(db, body.get('code'))
         if route == ('POST', '/api/join'):
             number, name = body.get('id'), body.get('name')
@@ -297,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
         error = '驗證碼無效。請確認輸入內容，或向招生工作人員查詢。'
         if not isinstance(entered, str) or len(entered) > 30:
             raise RequestError(error, 401)
-        code = re.sub(r'[\s-]', '', entered).upper()
+        code = entered.strip().upper()
         if len(code) != CODE_LENGTH or any(char not in CODE_ALPHABET for char in code):
             raise RequestError(error, 401)
         record = db.execute(
@@ -324,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('名單中找不到這位應試者。', 404)
             code = row['code']
             if action != 'lookup':
-                code = new_applicant_code() if action == 'issue' else None
+                code = new_applicant_code(db) if action == 'issue' else None
                 db.execute('INSERT INTO applicant_codes VALUES (?, ?) ON CONFLICT(applicant) DO UPDATE SET '
                            'code=excluded.code', (applicant, code))
         return {'id': applicant, 'name': row['name'], 'code': code}
@@ -433,8 +465,13 @@ def main():
             db.execute('BEGIN IMMEDIATE')
             missing_codes = db.execute('SELECT id FROM applicants WHERE id NOT IN '
                                        '(SELECT applicant FROM applicant_codes)').fetchall()
-            db.executemany('INSERT INTO applicant_codes VALUES (?, ?)',
-                           ((row['id'], new_applicant_code()) for row in missing_codes))
+            for row in missing_codes:
+                db.execute('INSERT INTO applicant_codes VALUES (?, ?)', (row['id'], new_applicant_code(db)))
+            old_codes = db.execute('SELECT applicant FROM applicant_codes WHERE length(code) != ?',
+                                   (CODE_LENGTH,)).fetchall()
+            for row in old_codes:
+                db.execute('UPDATE applicant_codes SET code=? WHERE applicant=?',
+                           (new_applicant_code(db), row['applicant']))
         db.execute('CREATE TABLE IF NOT EXISTS settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
         config = db.execute('SELECT score_max, judges FROM settings').fetchone()
         if config and tuple(config) != (args.score_max, args.judges):
@@ -448,6 +485,7 @@ def main():
         server.db_path, server.judges, server.score_max = args.db, args.judges, args.score_max
         server.demo = args.demo
         server.applicant_fields = frozenset(applicant_fields)
+        server.code_limit = CodeAttemptLimit()
         server.admin_key = os.environ.get('CHOIR_ADMIN_KEY') or ('demo' if args.demo else secrets.token_urlsafe(18))
         print(f'招生評分系統 http://{args.host}:{server.server_port}', flush=True)
         if args.demo or not os.environ.get('CHOIR_ADMIN_KEY'):

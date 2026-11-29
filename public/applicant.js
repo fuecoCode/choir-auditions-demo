@@ -26,6 +26,10 @@ form.onsubmit = async event => {
       status.textContent = '驗證碼無效。請確認輸入內容，或向招生工作人員查詢。';
       return;
     }
+    if (response.status === 429) {
+      status.textContent = '驗證次數過多，請稍等一分鐘再試。';
+      return;
+    }
     if (!response.ok) throw new Error();
     const applicant = await response.json();
     heading.textContent = String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;

@@ -9,6 +9,24 @@ async function demoFetch(url, options = {}) {
   const seed = window.choirDemo;
   const state = JSON.parse(localStorage.getItem(demoKey)) || structuredClone(seed.state);
   state.codes ??= { ...seed.state.codes };
+  function newCode() {
+    let code;
+    do {
+      const random = crypto.getRandomValues(new Uint8Array(6));
+      code = Array.from(random, value => demoCodeAlphabet[value % demoCodeAlphabet.length]).join('');
+    } while (Object.values(state.codes).includes(code) || Object.values(seed.state.codes).includes(code));
+    return code;
+  }
+  let codesMigrated = false;
+  for (const [index, applicant] of seed.applicants.entries()) {
+    const code = state.codes[applicant.id];
+    if (typeof code === 'string' && code.length !== 6) {
+      const original = 'ABCDEFGHJKLMNPQ' + demoCodeAlphabet[index];
+      state.codes[applicant.id] = code === original ? seed.state.codes[applicant.id] : newCode();
+      codesMigrated = true;
+    }
+  }
+  if (codesMigrated) localStorage.setItem(demoKey, JSON.stringify(state));
   const reply = (data, status = 200) => new Response(JSON.stringify(data), {
     status, headers: { 'Content-Type': 'application/json' },
   });
@@ -37,7 +55,7 @@ async function demoFetch(url, options = {}) {
   }
   if (route === 'queue' && !payload) return reply(state.queues);
   if (route === 'applicant') {
-    const code = typeof payload?.code === 'string' ? payload.code.replace(/[\s-]/g, '').toUpperCase() : '';
+    const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : '';
     const person = seed.applicants.find(applicant => code && state.codes[applicant.id] === code);
     if (!person) return error('驗證碼無效。請確認輸入內容，或向招生工作人員查詢。', 401);
     return reply({ id: person.id, name: person.name, answers: person.answers });
@@ -49,8 +67,7 @@ async function demoFetch(url, options = {}) {
     const result = { id: person.id, name: person.name, code: state.codes[person.id] ?? null };
     if (payload.action === 'lookup') return reply(result);
     if (payload.action === 'issue') {
-      const random = crypto.getRandomValues(new Uint8Array(16));
-      result.code = Array.from(random, value => demoCodeAlphabet[value % demoCodeAlphabet.length]).join('');
+      result.code = newCode();
     } else if (payload.action === 'revoke') {
       result.code = null;
     } else {
