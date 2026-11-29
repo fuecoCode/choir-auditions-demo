@@ -108,14 +108,22 @@ judgeTab.onclick = () => { if (mayLeave()) show('judge'); };
 adminTab.onclick = () => { if (mayLeave()) show('admin'); };
 
 function showJoin() {
+  const invitation = new URLSearchParams(location.hash.slice(1));
+  const invite = invitation.get('invite');
+  if (!config.demo && !invite) {
+    app.replaceChildren(heading('招生評分', '請使用招生管理人員發給你的考官邀請連結。'));
+    return;
+  }
   const select = element('select', { required: true },
     option('', '請選擇考官編號'),
     config.slots.map(slot => option(slot.id, number(slot.id) + ' 號考官' + (slot.taken ? '（使用中）' : ''), slot.taken)));
+  if (invitation.has('judge')) select.value = invitation.get('judge');
   const name = element('input', { required: true, maxLength: 40, autocomplete: 'name', placeholder: '請輸入姓名' });
   const card = panel(element('h2', { textContent: '考官報到' }), formWith(async () => {
-    const result = await api('join', '', { id: Number(select.value), name: name.value });
+    const result = await api('join', '', { id: Number(select.value), name: name.value, invite });
     judgeToken = result.token;
     localStorage.setItem('choir-judge', judgeToken);
+    if (invite) history.replaceState(null, '', location.pathname + location.search);
     await show('judge');
   }, label('考官編號', select), label('姓名', name), submit('開始評分')));
   card.classList.add('narrow');
@@ -418,6 +426,100 @@ function queueControls(applicants, queues) {
       element('div', { className: 'stack' }, label('應試者', selected), copy, share)));
 }
 
+function applicantCodeControls(applicants) {
+  const search = element('input', { type: 'search', placeholder: '輸入姓名或應試編號' });
+  const select = element('select', { required: true });
+  const code = element('input', { readOnly: true });
+  const identity = element('strong', { role: 'status' });
+  const share = element('div', { hidden: true, className: 'stack' }, identity, label('驗證碼', code),
+    button('複製驗證碼', async () => {
+      code.focus();
+      code.select();
+      try {
+        await navigator.clipboard.writeText(code.value);
+        notify('已複製驗證碼');
+      } catch {
+        notify('請複製已選取的驗證碼');
+      }
+    }));
+  const lookup = submit('查詢驗證碼');
+  const reset = button('重發驗證碼', () => update('issue'));
+  const revoke = button('停用驗證碼', () => update('revoke'));
+  function clearCode() {
+    share.hidden = true;
+    code.value = '';
+    identity.textContent = '';
+  }
+  function filterApplicants() {
+    clearCode();
+    const query = search.value.trim().toLowerCase();
+    const matches = applicants.filter(person => person.name.toLowerCase().includes(query) ||
+      number(person.id).includes(query));
+    select.replaceChildren(option('', matches.length ? '請選擇應試者' : '找不到符合的人'),
+      ...matches.map(person => option(person.id, number(person.id) + ' · ' + person.name)));
+  }
+  search.oninput = filterApplicants;
+  select.onchange = clearCode;
+  filterApplicants();
+
+  async function update(action) {
+    if (!select.reportValidity()) return;
+    const applicant = Number(select.value);
+    if (action !== 'lookup' && !confirm('確定' + (action === 'issue' ? '重發' : '停用') +
+      ' ' + number(applicant) + ' 號的驗證碼？原驗證碼將失效。')) return;
+    clearCode();
+    search.disabled = select.disabled = lookup.disabled = reset.disabled = revoke.disabled = true;
+    try {
+      const result = await api('applicant-code', adminKey, { applicant, action });
+      if (!result.code) {
+        notify('此應試者目前沒有有效的驗證碼。');
+        return;
+      }
+      identity.textContent = number(result.id) + ' · ' + result.name;
+      code.value = result.code.match(/.{4}/g).join('-');
+      share.hidden = false;
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      search.disabled = select.disabled = lookup.disabled = reset.disabled = revoke.disabled = false;
+    }
+  }
+  const controls = element('form', { className: 'stack' }, label('搜尋應試者', search), label('應試者', select),
+    element('div', { className: 'row' }, lookup, reset, revoke), share);
+  controls.onsubmit = event => { event.preventDefault(); update('lookup'); };
+  return panel(element('details', {}, element('summary', {}, '查詢應試者驗證碼'),
+    element('p', {}, element('a', { href: 'applicant.html', target: '_blank', rel: 'noopener' }, '開啟應試者問卷查閱頁')),
+    element('p', { className: 'muted' }, '提供驗證碼前，請先核對應試者身分。'),
+    applicants.length ? controls : element('p', {}, '請先匯入應試名單。')));
+}
+
+function judgeInviteControls() {
+  const select = element('select', { required: true }, option('', '請選擇考官編號'),
+    config.slots.map(slot => option(slot.id, number(slot.id) + ' 號考官', slot.taken)));
+  const link = element('input', { type: 'url', readOnly: true });
+  const share = element('div', { hidden: true }, label('考官邀請連結', link));
+  select.onchange = () => { share.hidden = true; link.value = ''; };
+  const form = formWith(async () => {
+    const judge = Number(select.value);
+    const { token } = await api('judge-invite', adminKey, { judge });
+    if (Number(select.value) !== judge) return;
+    const url = new URL('/', location.origin);
+    url.hash = new URLSearchParams({ judge, invite: token }).toString();
+    link.value = url.href;
+    share.hidden = false;
+    link.focus();
+    link.select();
+    try {
+      await navigator.clipboard.writeText(url.href);
+      notify('已複製考官邀請連結');
+    } catch {
+      notify('請複製已選取的考官邀請連結');
+    }
+  }, label('考官編號', select), submit('產生考官邀請'), share);
+  return panel(element('details', {}, element('summary', {}, '邀請考官'),
+    element('p', { className: 'muted' }, '請私下交付連結，每個連結限登記一次。'), form));
+}
+
 function showResults({ judges, applicants, queues }) {
   const completed = applicants.filter(person => person.reviews.length === config.slots.length).length;
   const order = element('select', {},
@@ -488,13 +590,14 @@ function showResults({ judges, applicants, queues }) {
   app.replaceChildren(heading('招生管理', '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者'),
     element('div', { className: 'row' }, button('更新總表', () => show()),
       button('退出管理', () => { adminKey = ''; sessionStorage.removeItem('choir-admin'); show(); }, 'right')),
-    queueControls(applicants, queues), config.staticDemo ? null : panel(importer), panel(element('h2', {}, '評分總表'),
+    queueControls(applicants, queues), applicantCodeControls(applicants),
+    config.staticDemo ? null : panel(importer), panel(element('h2', {}, '評分總表'),
       element('p', { className: 'muted' }, '各項取已提交考官的平均，綜合分數為五項平均分相加。考官全數提交後列入名次，同分並列。'),
       element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
       region, element('div', { className: 'row metrics' },
         button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
         button('下載考官明細', () => download('考官評分明細.csv', [detailHeaders, ...detailRows])))),
-    panel(detail), config.staticDemo ? null : panel(devices));
+    panel(detail), config.demo ? null : judgeInviteControls(), config.staticDemo ? null : panel(devices));
 }
 
 show();

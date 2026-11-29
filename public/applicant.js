@@ -1,0 +1,55 @@
+const form = document.querySelector('#applicant-form');
+const input = document.querySelector('#applicant-code');
+const status = document.querySelector('#applicant-status');
+const details = document.querySelector('#applicant-details');
+const heading = document.querySelector('#applicant-name');
+const answers = document.querySelector('#applicant-answers');
+const submit = form.querySelector('button');
+
+function clearAnswers() {
+  details.hidden = true;
+  heading.textContent = '';
+  answers.replaceChildren();
+}
+
+form.onsubmit = async event => {
+  event.preventDefault();
+  clearAnswers();
+  status.textContent = '載入中…';
+  submit.disabled = true;
+  try {
+    const response = await fetch('/api/applicant', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: input.value }), cache: 'no-store',
+    });
+    if (response.status === 401) {
+      status.textContent = '驗證碼無效。請確認輸入內容，或向招生工作人員查詢。';
+      return;
+    }
+    if (!response.ok) throw new Error();
+    const applicant = await response.json();
+    heading.textContent = String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
+    for (const [question, answer] of applicant.answers) {
+      const title = document.createElement('dt');
+      title.textContent = question;
+      const value = document.createElement('dd');
+      value.textContent = answer || '—';
+      answers.append(title, value);
+    }
+    input.value = '';
+    form.hidden = true;
+    details.hidden = false;
+    status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
+  } catch {
+    status.textContent = '暫時無法載入問卷，請稍後再試。';
+  } finally {
+    submit.disabled = false;
+  }
+};
+
+document.querySelector('#applicant-close').onclick = () => {
+  clearAnswers();
+  status.textContent = '';
+  form.hidden = false;
+  input.focus();
+};

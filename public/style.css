@@ -83,3 +83,5 @@ th { background: #eaf1eb; }
   .queue-grid { grid-template-columns: 1fr; gap: .7rem; }
   .queue-card .queue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+#applicant-form[hidden] { display: none; }

@@ -1,4 +1,5 @@
 const demoKey = 'choir-pages-demo-v1';
+const demoCodeAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 async function demoFetch(url, options = {}) {
   const route = url.replace(/^\/api\//, '');
@@ -7,6 +8,7 @@ async function demoFetch(url, options = {}) {
   const token = auth?.replace(/^Bearer /, '');
   const seed = window.choirDemo;
   const state = JSON.parse(localStorage.getItem(demoKey)) || structuredClone(seed.state);
+  state.codes ??= { ...seed.state.codes };
   const reply = (data, status = 200) => new Response(JSON.stringify(data), {
     status, headers: { 'Content-Type': 'application/json' },
   });
@@ -34,6 +36,29 @@ async function demoFetch(url, options = {}) {
     return save({ token: 'judge-' + payload.id });
   }
   if (route === 'queue' && !payload) return reply(state.queues);
+  if (route === 'applicant') {
+    const code = typeof payload?.code === 'string' ? payload.code.replace(/[\s-]/g, '').toUpperCase() : '';
+    const person = seed.applicants.find(applicant => code && state.codes[applicant.id] === code);
+    if (!person) return error('驗證碼無效。請確認輸入內容，或向招生工作人員查詢。', 401);
+    return reply({ id: person.id, name: person.name, answers: person.answers });
+  }
+  if (route === 'applicant-code') {
+    if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    const person = seed.applicants.find(applicant => applicant.id === payload?.applicant);
+    if (!person) return error('名單中找不到這位應試者。', 404);
+    const result = { id: person.id, name: person.name, code: state.codes[person.id] ?? null };
+    if (payload.action === 'lookup') return reply(result);
+    if (payload.action === 'issue') {
+      const random = crypto.getRandomValues(new Uint8Array(16));
+      result.code = Array.from(random, value => demoCodeAlphabet[value % demoCodeAlphabet.length]).join('');
+    } else if (payload.action === 'revoke') {
+      result.code = null;
+    } else {
+      return error('請選擇有效的驗證碼操作。');
+    }
+    state.codes[person.id] = result.code;
+    return save(result);
+  }
   if (route === 'results' || route === 'queue') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (route === 'results') return reply({ judges, applicants: seed.applicants.map(summarize), queues: state.queues });
