@@ -4,6 +4,7 @@ const adminTab = document.querySelector('#admin-tab');
 let config;
 let judgeToken = localStorage.getItem('choir-judge') || '';
 let adminKey = sessionStorage.getItem('choir-admin') || '';
+let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
 let tab = 'judge';
 let dirty = false;
 let noticeTimer;
@@ -474,6 +475,29 @@ function judgeSlotControls(judgeCount) {
     }, label('考官人數（1–99）', count), submit('儲存考官名額')));
 }
 
+function adminSections(sections) {
+  const nav = element('nav', { className: 'admin-nav', ariaLabel: '招生管理功能' });
+  const pages = element('div');
+  const tabs = sections.map(([id, title, ...content]) => {
+    const page = element('section', { id: 'admin-' + id, ariaLabel: title }, content);
+    const control = button(title, () => activate(id));
+    control.setAttribute('aria-controls', page.id);
+    return { id, page, control };
+  });
+  function activate(section) {
+    adminSection = section;
+    sessionStorage.setItem('choir-admin-section', section);
+    for (const { id, page, control } of tabs) {
+      page.hidden = id !== section;
+      control.setAttribute('aria-current', id === section ? 'page' : 'false');
+    }
+  }
+  nav.append(...tabs.map(({ control }) => control));
+  pages.append(...tabs.map(({ page }) => page));
+  activate(tabs.some(({ id }) => id === adminSection) ? adminSection : tabs[0].id);
+  return [nav, pages];
+}
+
 function showResults({ judges, applicants, queues, judgeCount = config.slots.length }) {
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
@@ -542,17 +566,26 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
         catch (error) { notify(error.message); }
       }, 'right'))));
 
+  const scorePanel = panel(element('h2', {}, '評分總表'),
+    element('p', { className: 'muted' }, '各項取已提交考官的平均，綜合分數為五項平均分相加。考官全數提交後列入名次，同分並列。'),
+    element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
+    region, element('div', { className: 'row metrics' },
+      button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
+      button('下載考官明細', () => download('考官評分明細.csv', [detailHeaders, ...detailRows]))));
+  const rosterPanel = panel(element('h2', {}, '應試名單'),
+    applicants.length ? dataTable(['受試編號', '稱呼'], applicants.map(person => [number(person.id), person.name]))
+      : element('p', {}, '目前沒有應試資料。'));
+  const sections = adminSections([
+    ['results', '評分總表', scorePanel, panel(detail)],
+    ['queue', '現場叫號', queueControls(applicants, queues)],
+    ['roster', '應試名單', config.staticDemo ? null : panel(importer), rosterPanel],
+    ['judges', '考官管理', judgeSlotControls(judgeCount),
+      config.demo || !judgeCount ? null : judgeInviteControls(), config.staticDemo ? null : panel(devices)],
+  ]);
   app.replaceChildren(heading('招生管理', '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者'),
-    element('div', { className: 'row' }, button('更新總表', () => show()),
+    element('div', { className: 'row' }, button('重新整理', () => show()),
       button('退出管理', () => { adminKey = ''; sessionStorage.removeItem('choir-admin'); show(); }, 'right')),
-    judgeSlotControls(judgeCount), queueControls(applicants, queues),
-    config.staticDemo ? null : panel(importer), panel(element('h2', {}, '評分總表'),
-      element('p', { className: 'muted' }, '各項取已提交考官的平均，綜合分數為五項平均分相加。考官全數提交後列入名次，同分並列。'),
-      element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
-      region, element('div', { className: 'row metrics' },
-        button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
-        button('下載考官明細', () => download('考官評分明細.csv', [detailHeaders, ...detailRows])))),
-    panel(detail), config.demo || !judgeCount ? null : judgeInviteControls(), config.staticDemo ? null : panel(devices));
+    ...sections);
 }
 
 show();

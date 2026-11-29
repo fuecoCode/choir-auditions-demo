@@ -107,3 +107,9 @@ th { background: #eaf1eb; }
 .home-card .row { margin-top: auto; }
 main > nav + #app { margin-top: 1.25rem; }
 @media (max-width: 620px) { .home-grid { grid-template-columns: 1fr; } .site-nav a { padding-inline: .5rem; } }
+
+.applicant-card { margin: 0; min-width: 0; }
+#applicant-status:empty { display: none; }
+.staff-area-label { font-weight: 680; color: var(--muted); }
+.admin-nav { margin-top: 1rem; }
+.admin-nav button { border-color: var(--line); }

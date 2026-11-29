@@ -40,21 +40,19 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
                              '/applicant/': 'applicant/', '/style.css': 'style.css'}.items():
             content = content.replace(f'href="{path}"', f'href="{target}"')
         content = content.replace('  <script src="/', '  <script src="demo-api.js" defer></script>\n  <script src="')
-        content = content.replace('</header>', '''</header>
-  <div class="bar muted">
-    <span>公開展示 · 僅限假資料 · 工作人員與面試官密碼 demo · 操作記錄儲存在此瀏覽器</span>
-  </div>''')
+        demo_note = '公開展示 · 僅限假資料'
+        if filename == 'staff.html':
+            demo_note += ' · 工作人員與面試官密碼 demo · 操作記錄儲存在此瀏覽器'
+        content = content.replace('</header>', f'</header>\n  <div class="bar muted">{demo_note}</div>')
     if filename == 'applicant.html':
         example = applicants[0]
-        content = content.replace('<h1>我的問卷回覆</h1>',
-                                  f'<h1>我的問卷回覆</h1>\n    <p>假資料範例 <strong>{example["id"]:02d} · {example["name"]}</strong></p>')
+        content = content.replace('<h2>我的問卷回覆</h2>',
+                                  f'<h2>我的問卷回覆</h2>\n        <p>假資料範例 <strong>{example["id"]:02d} · {example["name"]}</strong></p>')
     if filename.endswith('.js'):
         content = content.replace("fetch('/api/", "demoFetch('/api/")
     if filename == 'app.js':
         content = content.replace("href: '/queue'", "href: 'queue.html'")
         content = content.replace("new URL('/queue', location.origin)", "new URL('queue.html', location.href)")
-        content = content.replace("panel(importer),", "config.staticDemo ? null : panel(importer),")
-        content = content.replace("panel(devices)", "config.staticDemo ? null : panel(devices)")
     (docs / filename).write_text(content, encoding='utf-8')
 
 assets = {name: sha256((docs / name).read_bytes()).hexdigest()[:12]
