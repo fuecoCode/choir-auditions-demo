@@ -113,3 +113,5 @@ main > nav + #app { margin-top: 1.25rem; }
 .staff-area-label { font-weight: 680; color: var(--muted); }
 .admin-nav { margin-top: 1rem; }
 .admin-nav button { border-color: var(--line); }
+.confirmation { display: flex; align-items: center; gap: .55rem; }
+.confirmation input { width: 1.15rem; min-height: 1.15rem; accent-color: var(--green); }

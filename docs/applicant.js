@@ -98,6 +98,8 @@ async function initQuestionnaire() {
     const applicant = await response.json();
     document.querySelector('#applicant-name').textContent =
       String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
+    const photo = document.querySelector('#applicant-photo');
+    photo.replaceChildren(photoSection(applicant, 'applicant-photo', token));
     const answers = document.querySelector('#applicant-answers');
     for (const [question, answer] of applicant.answers) {
       const title = document.createElement('dt');
@@ -112,6 +114,7 @@ async function initQuestionnaire() {
       forgetSession();
       document.querySelector('#applicant-details').hidden = true;
       answers.replaceChildren();
+      photo.replaceChildren();
       status.textContent = '登出中…';
       try {
         await demoFetch('/api/applicant-logout', {

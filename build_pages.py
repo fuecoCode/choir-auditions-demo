@@ -34,7 +34,7 @@ adapter = (root / 'pages/demo-api.js').read_text(encoding='utf-8')
     'window.choirDemo = ' + json.dumps(seed, ensure_ascii=False) + ';\n' + adapter, encoding='utf-8')
 
 for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'applicant-questionnaire.html',
-                 'app.js', 'queue.js', 'applicant.js', 'style.css'):
+                 'app.js', 'queue.js', 'applicant.js', 'photo.js', 'style.css'):
     content = (public / filename).read_text(encoding='utf-8')
     if filename.endswith('.html'):
         for path, target in {'/': 'index.html', '/staff': 'staff.html', '/queue': 'queue.html',
@@ -42,10 +42,12 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
                              '/applicant/questionnaire/': 'applicant/questionnaire/',
                              '/style.css': 'style.css'}.items():
             content = content.replace(f'href="{path}"', f'href="{target}"')
-        content = content.replace('  <script src="/', '  <script src="demo-api.js" defer></script>\n  <script src="')
+        if '  <script src="/' in content:
+            content = content.replace('  <script src="/', '  <script src="demo-api.js" defer></script>\n  <script src="/', 1)
+            content = content.replace('src="/', 'src="')
         demo_note = '公開展示 · 僅限假資料'
         if filename == 'staff.html':
-            demo_note += ' · 工作人員與面試官密碼 demo · 操作記錄儲存在此瀏覽器'
+            demo_note += ' · 工作人員與面試官密碼 demo · 評分總表密碼 demo-results · 操作記錄儲存在此瀏覽器'
         content = content.replace('</header>', f'</header>\n  <div class="bar muted">{demo_note}</div>')
     if filename == 'applicant.html':
         example = applicants[0]
@@ -65,7 +67,7 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
     destination.write_text(content, encoding='utf-8')
 
 assets = {name: sha256((docs / name).read_bytes()).hexdigest()[:12]
-          for name in ('demo-api.js', 'app.js', 'queue.js', 'applicant.js', 'style.css')}
+          for name in ('demo-api.js', 'app.js', 'queue.js', 'applicant.js', 'photo.js', 'style.css')}
 for page in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'applicant/questionnaire/index.html'):
     path = docs / page
     html = path.read_text(encoding='utf-8')

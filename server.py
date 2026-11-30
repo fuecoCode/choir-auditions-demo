@@ -25,6 +25,7 @@ LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
 APPLICANT_SESSION_SECONDS = 8 * 60 * 60
+RESULTS_SESSION_SECONDS = 8 * 60 * 60
 ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
@@ -32,6 +33,7 @@ ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'
           '/applicant': ('applicant.html', 'text/html'), '/applicant/': ('applicant.html', 'text/html'),
           '/applicant/questionnaire/': ('applicant-questionnaire.html', 'text/html'),
           '/applicant.js': ('applicant.js', 'text/javascript'),
+          '/photo.js': ('photo.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
 
 
@@ -143,7 +145,9 @@ def store_roster(db, source):
         for number, name, answers in roster:
             previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
             scored = db.execute('SELECT 1 FROM reviews WHERE applicant=? LIMIT 1', (number,)).fetchone()
-            photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=?', (number,)).fetchone()
+            photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=? '
+                                      'UNION ALL SELECT 1 FROM applicant_submitted_photos WHERE applicant=?',
+                                      (number, number)).fetchone()
             if previous and previous[0] != name and (scored or photographed):
                 raise ValueError(f'編號 {number} 已有評分或照片，匯入資料的姓名與原資料不同。')
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
@@ -163,6 +167,9 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS applicants(id INTEGER PRIMARY KEY, name TEXT NOT NULL, answers TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS judges(id INTEGER PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS applicant_photos(
+        applicant INTEGER PRIMARY KEY REFERENCES applicants(id), jpeg BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS applicant_submitted_photos(
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id), jpeg BLOB NOT NULL
     );
     CREATE TABLE IF NOT EXISTS stage_queues(
@@ -261,7 +268,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.applicant_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
             return self.applicant_login(db, body.get('name'), body.get('phone'))
-        if self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session'):
+        if (self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session')
+                or self.path == '/api/applicant-photo'):
             with self.server.applicant_session_lock:
                 session = self.server.applicant_sessions.get(token)
             if session:
@@ -269,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
                 if expires > time.monotonic():
                     record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (number,)).fetchone()
                     if record and record['name'] == name and applicant_phone(record['answers']) == phone:
+                        if self.path == '/api/applicant-photo':
+                            return self.photo(db, number, token, body, submitted=True)
                         if self.path == '/api/applicant-session':
                             return {'id': record['id']}
                         return self.applicant_answers(record)
@@ -305,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.IntegrityError:
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
-        if self.path in ('/api/results', '/api/import', '/api/release', '/api/queue',
+        if self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
@@ -322,7 +332,12 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute('UPDATE judges SET token=? WHERE id=?', ('released:' + secrets.token_urlsafe(32), number))
                 return {'ok': True}
             if route == ('GET', '/api/results'):
-                return self.results(db)
+                key = self.headers.get('X-Results-Token', '')
+                with self.server.results_lock:
+                    unlocked = self.server.results_sessions.get(key, 0) > time.monotonic()
+                return self.results(db, unlocked)
+            if route == ('POST', '/api/results-unlock'):
+                return self.unlock_results(body)
             if route == ('POST', '/api/queue'):
                 return self.update_queue(db, body)
             if route == ('POST', '/api/judge-slots'):
@@ -398,13 +413,18 @@ class Handler(BaseHTTPRequestHandler):
         return {'id': record['id'], 'token': token}
 
     def applicant_answers(self, record):
-        answers = [[label, value] for label, value in json.loads(record['answers'])
+        original = json.loads(record['answers'])
+        answers = [[label, value] for label, value in original
                    if label in self.server.applicant_fields]
-        return {'id': record['id'], 'name': record['name'], 'answers': answers}
+        photo_link = next((value for label, value in original if label.startswith('可辨識的個人臉照')), '')
+        return {'id': record['id'], 'name': record['name'], 'answers': answers, 'photoLink': photo_link}
 
-    def photo(self, db, applicant, token, body):
+    def photo(self, db, applicant, token, body, submitted=False):
         if self.command == 'GET':
-            record = db.execute('SELECT jpeg FROM applicant_photos WHERE applicant=?', (applicant,)).fetchone()
+            record = None if submitted else db.execute(
+                'SELECT jpeg FROM applicant_photos WHERE applicant=?', (applicant,)).fetchone()
+            if record is None:
+                record = db.execute('SELECT jpeg FROM applicant_submitted_photos WHERE applicant=?', (applicant,)).fetchone()
             if record is None:
                 raise RequestError('尚未上傳照片。', 404)
             return record['jpeg']
@@ -422,6 +442,19 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('照片不可超過 2 MB。', 413)
         if not jpeg.startswith(b'\xff\xd8\xff') or not jpeg.endswith(b'\xff\xd9'):
             raise RequestError('請上傳 JPEG 照片。')
+        if submitted:
+            with self.server.applicant_session_lock:
+                session = self.server.applicant_sessions.get(token)
+                if not session or session[3] <= time.monotonic():
+                    raise RequestError('請重新登入面試者專區。', 401)
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
+                    if not record or record['name'] != session[1] or applicant_phone(record['answers']) != session[2]:
+                        raise RequestError('請重新登入面試者專區。', 401)
+                    db.execute('INSERT INTO applicant_submitted_photos VALUES (?, ?) '
+                               'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
+            return {'ok': True}
         with db:
             cursor = db.execute(
                 'INSERT INTO applicant_photos(applicant, jpeg) '
@@ -453,10 +486,33 @@ class Handler(BaseHTTPRequestHandler):
                        (stage, current, upcoming))
         return {'current': current, 'next': upcoming}
 
-    def results(self, db):
+    def unlock_results(self, body):
+        if body.get('finished') is not True:
+            raise RequestError('請先確認本場測試已結束。')
+        if not self.server.results_limit.allow(self.client_address[0]):
+            raise RequestError('解鎖次數過多，請稍後再試。', 429)
+        password = body.get('password')
+        if not isinstance(password, str) or not hmac.compare_digest(
+            password.encode(), self.server.results_password.encode()
+        ):
+            raise RequestError('評分總表密碼有誤。', 403)
+        key = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self.server.results_lock:
+            sessions = self.server.results_sessions
+            for expired in [token for token, expires in sessions.items() if expires <= now]:
+                del sessions[expired]
+            sessions[key] = now + RESULTS_SESSION_SECONDS
+        return {'token': key}
+
+    def results(self, db, unlocked):
         db.execute('BEGIN')
         judges = [dict(row) for row in db.execute(
             "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
+        result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
+                  'resultsUnlocked': unlocked}
+        if not unlocked:
+            return {**result, 'applicants': [dict(row) for row in db.execute('SELECT id, name FROM applicants ORDER BY id')]}
         reviews = {}
         for row in db.execute('SELECT applicant, judge, scores, notes, updated FROM reviews ORDER BY judge'):
             review = dict(row)
@@ -470,7 +526,7 @@ class Handler(BaseHTTPRequestHandler):
                      for i in range(len(ITEMS))] if entries else None
             total = sum(sum(entry['scores']) for entry in entries) / len(entries) if entries else None
             applicants.append(dict(row) | {'reviews': entries, 'means': means, 'total': total})
-        return {'judges': judges, 'applicants': applicants, 'queues': queue_status(db), 'judgeCount': judge_count(db)}
+        return {**result, 'applicants': applicants}
 
 
 def main():
@@ -489,16 +545,19 @@ def main():
     try:
         passwords = json.loads(password_file.read_text(encoding='utf-8'))
         if not isinstance(passwords, dict) or any(
-            key not in ('admin', 'judge') or not isinstance(value, str) or not value.strip()
+            key not in ('admin', 'judge', 'results') or not isinstance(value, str) or not value.strip()
             for key, value in passwords.items()
         ):
             raise ValueError()
     except FileNotFoundError:
         passwords = {}
     except (OSError, ValueError):
-        parser.error('無法讀取 data/passwords.json，請確認 admin 與 judge 為非空白字串。')
+        parser.error('無法讀取 data/passwords.json，請確認 admin、judge 與 results 為非空白字串。')
     admin_password = passwords.get('admin') or os.environ.get('CHOIR_ADMIN_KEY')
     judge_password = passwords.get('judge') or (None if args.demo else os.environ.get('CHOIR_JUDGE_PASSWORD'))
+    results_password = passwords.get('results') or os.environ.get('CHOIR_RESULTS_PASSWORD')
+    if results_password and results_password in (admin_password, judge_password, 'demo' if args.demo else None):
+        parser.error('評分總表密碼須與管理密碼及考官密碼不同。')
     applicant_fields = []
     if args.applicant_fields:
         try:
@@ -540,6 +599,10 @@ def main():
         server.applicant_sessions = {}
         server.applicant_session_lock = threading.Lock()
         server.staff_limit = LoginAttemptLimit()
+        server.results_limit = LoginAttemptLimit()
+        server.results_lock = threading.Lock()
+        server.results_sessions = {}
+        server.results_password = results_password or ('demo-results' if args.demo else secrets.token_urlsafe(18))
         server.judge_password = judge_password or ('demo' if args.demo else secrets.token_urlsafe(18))
         server.admin_key = admin_password or ('demo' if args.demo else secrets.token_urlsafe(18))
         print(f'招生評分系統 http://{args.host}:{server.server_port}', flush=True)
@@ -547,6 +610,8 @@ def main():
             print(f'管理密碼：{server.admin_key}', flush=True)
         if not judge_password:
             print(f'面試官密碼：{server.judge_password}', flush=True)
+        if not results_password:
+            print(f'評分總表密碼：{server.results_password}', flush=True)
         server.serve_forever()
 
 

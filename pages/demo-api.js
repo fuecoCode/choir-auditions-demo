@@ -15,6 +15,11 @@ async function demoFetch(url, options = {}) {
     localStorage.setItem(demoKey, JSON.stringify(state));
     return reply(data);
   }
+  function photoResponse(jpeg) {
+    return jpeg ? new Response(Uint8Array.from(atob(jpeg), c => c.charCodeAt(0)), {
+      headers: { 'Content-Type': 'image/jpeg' },
+    }) : error('尚未上傳照片。', 404);
+  }
   const judgeCount = state.judgeCount ?? 3;
   const slots = Array.from({ length: judgeCount }, (_, i) => ({ id: i + 1, taken: false }));
   const judges = slots.map(({ id }) => ({ id, name: state.judges[id] || '展示考官 ' + id }));
@@ -49,7 +54,7 @@ async function demoFetch(url, options = {}) {
     sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id }));
     return reply({ id, token: applicantToken });
   }
-  if (['applicant', 'applicant-session', 'applicant-logout'].includes(route)) {
+  if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo'].includes(route)) {
     const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));
     const person = session?.token === token && seed.applicants.find(applicant => applicant.id === session.id);
     if (route === 'applicant-logout') {
@@ -57,12 +62,33 @@ async function demoFetch(url, options = {}) {
       return reply({ ok: true });
     }
     if (!person) return error('請重新登入面試者專區。', 401);
+    if (route === 'applicant-photo') {
+      if (payload) {
+        state.submittedPhotos ??= {};
+        state.submittedPhotos[person.id] = payload.jpeg;
+        return save({ ok: true });
+      }
+      return photoResponse(state.submittedPhotos?.[person.id]);
+    }
     if (route === 'applicant-session') return reply({ id: person.id });
     return reply({ id: person.id, name: person.name, answers: person.answers });
   }
-  if (route === 'results' || route === 'queue' || route === 'judge-slots') {
+  if (route === 'results' || route === 'results-unlock' || route === 'queue' || route === 'judge-slots') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
-    if (route === 'results') return reply({ judges, applicants: seed.applicants.map(summarize), queues: state.queues, judgeCount });
+    if (route === 'results-unlock') {
+      if (payload?.finished !== true) return error('請先確認本場測試已結束。');
+      if (payload.password !== 'demo-results') return error('評分總表密碼有誤。', 403);
+      const key = crypto.randomUUID();
+      sessionStorage.setItem('choir-demo-results-token', key);
+      return reply({ token: key });
+    }
+    if (route === 'results') {
+      const key = new Headers(options.headers).get('X-Results-Token');
+      const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token') === key);
+      const applicants = resultsUnlocked ? seed.applicants.map(summarize)
+        : seed.applicants.map(({ id, name }) => ({ id, name }));
+      return reply({ judges, applicants, queues: state.queues, judgeCount, resultsUnlocked });
+    }
     if (route === 'judge-slots') {
       const count = payload?.count;
       if (!Number.isInteger(count) || count < 1 || count > 99) return error('考官名額須為 1 至 99 位。');
@@ -95,11 +121,7 @@ async function demoFetch(url, options = {}) {
       state.photos[id] = payload.jpeg;
       return save({ ok: true });
     }
-    const jpeg = state.photos[id];
-    if (jpeg) return new Response(Uint8Array.from(atob(jpeg), c => c.charCodeAt(0)), {
-      headers: { 'Content-Type': 'image/jpeg' },
-    });
-    return error('尚未上傳大頭照。', 404);
+    return photoResponse(state.photos[id] ?? state.submittedPhotos?.[id]);
   }
   return error('此功能限正式伺服器。', 404);
 }
