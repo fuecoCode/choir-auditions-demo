@@ -29,7 +29,11 @@
           <label>報名姓名或暱稱
             <input id="applicant-input-name" required maxlength="200" autocomplete="name">
           </label>
-          <button class="primary" type="submit">查看我的問卷</button>
+          <div class="row">
+            <button class="primary" type="submit">查看我的問卷</button>
+            <button id="applicant-clear" type="button">清除已記住的資料</button>
+          </div>
+          <small>此瀏覽器會記住序號和姓名。使用共用裝置時，可在查閱後清除。</small>
         </form>
         <p id="applicant-status" role="status"></p>
         <section id="applicant-details" hidden>

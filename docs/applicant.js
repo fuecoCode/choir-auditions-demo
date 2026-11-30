@@ -5,7 +5,36 @@ const status = document.querySelector('#applicant-status');
 const details = document.querySelector('#applicant-details');
 const heading = document.querySelector('#applicant-name');
 const answers = document.querySelector('#applicant-answers');
-const submit = form.querySelector('button');
+const submit = form.querySelector('button[type="submit"]');
+const clear = document.querySelector('#applicant-clear');
+const storageKey = 'choir-applicant-inputs';
+
+try {
+  const saved = JSON.parse(localStorage.getItem(storageKey));
+  if (typeof saved?.id === 'string') numberInput.value = saved.id;
+  if (typeof saved?.name === 'string') nameInput.value = saved.name;
+} catch {
+  // The form remains usable if the browser blocks storage.
+}
+
+function rememberInputs() {
+  try {
+    const { value: id } = numberInput;
+    const { value: name } = nameInput;
+    if (id || name) localStorage.setItem(storageKey, JSON.stringify({ id, name }));
+    else localStorage.removeItem(storageKey);
+  } catch {
+    // Storage is optional for submitting the form.
+  }
+}
+
+form.addEventListener('input', rememberInputs);
+clear.onclick = () => {
+  form.reset();
+  rememberInputs();
+  status.textContent = '';
+  numberInput.focus();
+};
 
 function clearAnswers() {
   details.hidden = true;
@@ -15,9 +44,10 @@ function clearAnswers() {
 
 form.onsubmit = async event => {
   event.preventDefault();
+  rememberInputs();
   clearAnswers();
   status.textContent = '載入中…';
-  submit.disabled = true;
+  submit.disabled = clear.disabled = true;
   try {
     const response = await demoFetch('/api/applicant', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -41,14 +71,13 @@ form.onsubmit = async event => {
       value.textContent = answer || '—';
       answers.append(title, value);
     }
-    form.reset();
     form.hidden = true;
     details.hidden = false;
     status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
   } catch {
     status.textContent = '暫時無法載入問卷，請稍後再試。';
   } finally {
-    submit.disabled = false;
+    submit.disabled = clear.disabled = false;
   }
 };
 
