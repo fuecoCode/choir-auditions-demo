@@ -36,12 +36,25 @@ async function demoFetch(url, options = {}) {
     return save({ token: 'staff-judge-' + payload.id });
   }
   if (route === 'queue' && !payload) return reply(state.queues);
-  if (route === 'applicant') {
+  if (route === 'applicant' && payload) {
     const id = typeof payload?.id === 'string' && /^[0-9]{1,9}$/.test(payload.id.trim()) ? Number(payload.id) : null;
     const matchName = value => value.trim().normalize('NFKC').toLowerCase();
     const person = seed.applicants.find(applicant => applicant.id === id &&
       typeof payload?.name === 'string' && matchName(applicant.name) === matchName(payload.name));
     if (!person) return error('序號或姓名不符。請使用報名時填寫的姓名或暱稱。', 401);
+    const applicantToken = crypto.randomUUID();
+    sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id }));
+    return reply({ id: person.id, name: person.name, answers: person.answers, token: applicantToken });
+  }
+  if (['applicant', 'applicant-session', 'applicant-logout'].includes(route)) {
+    const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));
+    const person = session?.token === token && seed.applicants.find(applicant => applicant.id === session.id);
+    if (route === 'applicant-logout') {
+      if (person) sessionStorage.removeItem('choir-demo-applicant');
+      return reply({ ok: true });
+    }
+    if (!person) return error('請重新登入面試者專區。', 401);
+    if (route === 'applicant-session') return reply({ id: person.id });
     return reply({ id: person.id, name: person.name, answers: person.answers });
   }
   if (route === 'results' || route === 'queue' || route === 'judge-slots') {

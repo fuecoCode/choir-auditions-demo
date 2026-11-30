@@ -25,6 +25,7 @@ QUEUE_STAGES = ('interview', 'audition')
 LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
+APPLICANT_SESSION_SECONDS = 8 * 60 * 60
 ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
@@ -245,7 +246,23 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('POST', '/api/applicant'):
             if not self.server.applicant_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            return self.applicant_answers(db, body.get('id'), body.get('name'))
+            return self.applicant_login(db, body.get('id'), body.get('name'))
+        if self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session'):
+            with self.server.applicant_session_lock:
+                session = self.server.applicant_sessions.get(token)
+            if session:
+                number, name, expires = session
+                if expires > time.monotonic():
+                    record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (number,)).fetchone()
+                    if record and record['name'] == name:
+                        if self.path == '/api/applicant-session':
+                            return {'id': record['id']}
+                        return self.applicant_answers(record)
+            raise RequestError('請重新登入面試者專區。', 401)
+        if route == ('POST', '/api/applicant-logout'):
+            with self.server.applicant_session_lock:
+                self.server.applicant_sessions.pop(token, None)
+            return {'ok': True}
         if route == ('POST', '/api/join'):
             number, name = body.get('id'), body.get('name')
             if type(number) is not int or not 1 <= number <= 99:
@@ -368,15 +385,25 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('DELETE FROM judge_invites WHERE judge>?', (count,))
         return {'count': count}
 
-    def applicant_answers(self, db, number, name):
+    def applicant_login(self, db, number, name):
         error = '序號或姓名不符。請使用報名時填寫的姓名或暱稱。'
         if (not isinstance(number, str) or not re.fullmatch(r'[0-9]{1,9}', number.strip())
                 or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200):
             raise RequestError(error, 401)
         record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (int(number),)).fetchone()
         match_name = lambda value: unicodedata.normalize('NFKC', value.strip()).casefold()
-        if record is None or not self.server.applicant_fields or match_name(record['name']) != match_name(name):
+        if record is None or match_name(record['name']) != match_name(name):
             raise RequestError(error, 401)
+        token = 'applicant:' + secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self.server.applicant_session_lock:
+            sessions = self.server.applicant_sessions
+            for expired in [key for key, session in sessions.items() if session[2] <= now]:
+                del sessions[expired]
+            sessions[token] = (record['id'], record['name'], now + APPLICANT_SESSION_SECONDS)
+        return {**self.applicant_answers(record), 'token': token}
+
+    def applicant_answers(self, record):
         answers = [[label, value] for label, value in json.loads(record['answers'])
                    if label in self.server.applicant_fields]
         return {'id': record['id'], 'name': record['name'], 'answers': answers}
@@ -464,6 +491,20 @@ def main():
     args = parser.parse_args()
     if (args.judges is not None and not 1 <= args.judges <= 99) or not 2 <= args.score_max <= 100:
         parser.error('考官人數須為 1–99，單項滿分須為 2–100。')
+    password_file = ROOT / 'data/passwords.json'
+    try:
+        passwords = json.loads(password_file.read_text(encoding='utf-8'))
+        if not isinstance(passwords, dict) or any(
+            key not in ('admin', 'judge') or not isinstance(value, str) or not value.strip()
+            for key, value in passwords.items()
+        ):
+            raise ValueError()
+    except FileNotFoundError:
+        passwords = {}
+    except (OSError, ValueError):
+        parser.error('無法讀取 data/passwords.json，請確認 admin 與 judge 為非空白字串。')
+    admin_password = passwords.get('admin') or os.environ.get('CHOIR_ADMIN_KEY')
+    judge_password = passwords.get('judge') or (None if args.demo else os.environ.get('CHOIR_JUDGE_PASSWORD'))
     applicant_fields = []
     if args.applicant_fields:
         try:
@@ -474,9 +515,13 @@ def main():
             not isinstance(field, str) or not field.strip() for field in applicant_fields
         ):
             parser.error('問卷欄位設定須為非空白標題的 JSON 字串陣列。')
-    elif args.demo:
+    else:
         first_demo = parse_roster((ROOT / 'demo.csv').read_text(encoding='utf-8'))[0]
-        applicant_fields = [label for label, _ in json.loads(first_demo[2])]
+        applicant_fields = [
+            label for label, _ in json.loads(first_demo[2])
+            if args.demo or not label.startswith(('時間戳記', '電子郵件地址', '聯絡電話', '居住地區',
+                                                   '可辨識的個人臉照', '在報名前', '本團成員包含'))
+        ]
     args.db = args.db or ROOT / ('data/demo-2027.sqlite3' if args.demo else 'data/auditions.sqlite3')
     args.db.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(args.db)) as db:
@@ -498,13 +543,15 @@ def main():
         server.demo = args.demo
         server.applicant_fields = frozenset(applicant_fields)
         server.applicant_limit = LoginAttemptLimit()
+        server.applicant_sessions = {}
+        server.applicant_session_lock = threading.Lock()
         server.staff_limit = LoginAttemptLimit()
-        server.judge_password = 'demo' if args.demo else os.environ.get('CHOIR_JUDGE_PASSWORD') or secrets.token_urlsafe(18)
-        server.admin_key = os.environ.get('CHOIR_ADMIN_KEY') or ('demo' if args.demo else secrets.token_urlsafe(18))
+        server.judge_password = judge_password or ('demo' if args.demo else secrets.token_urlsafe(18))
+        server.admin_key = admin_password or ('demo' if args.demo else secrets.token_urlsafe(18))
         print(f'招生評分系統 http://{args.host}:{server.server_port}', flush=True)
-        if args.demo or not os.environ.get('CHOIR_ADMIN_KEY'):
+        if not admin_password:
             print(f'管理密碼：{server.admin_key}', flush=True)
-        if args.demo or not os.environ.get('CHOIR_JUDGE_PASSWORD'):
+        if not judge_password:
             print(f'面試官密碼：{server.judge_password}', flush=True)
         server.serve_forever()
 

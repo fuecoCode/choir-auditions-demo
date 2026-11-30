@@ -8,6 +8,8 @@ const answers = document.querySelector('#applicant-answers');
 const submit = form.querySelector('button[type="submit"]');
 const clear = document.querySelector('#applicant-clear');
 const storageKey = 'choir-applicant-inputs';
+const sessionKey = 'choir-applicant-session';
+let sessionToken = '';
 
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
@@ -32,6 +34,7 @@ form.addEventListener('input', rememberInputs);
 clear.onclick = () => {
   form.reset();
   rememberInputs();
+  try { localStorage.removeItem('choir-queue-number'); } catch {}
   status.textContent = '';
   numberInput.focus();
 };
@@ -40,6 +43,20 @@ function clearAnswers() {
   details.hidden = true;
   heading.textContent = '';
   answers.replaceChildren();
+}
+
+function showAnswers(applicant) {
+  heading.textContent = String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
+  for (const [question, answer] of applicant.answers) {
+    const title = document.createElement('dt');
+    title.textContent = question;
+    const value = document.createElement('dd');
+    value.textContent = answer || '—';
+    answers.append(title, value);
+  }
+  form.hidden = true;
+  details.hidden = false;
+  status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
 }
 
 form.onsubmit = async event => {
@@ -63,17 +80,10 @@ form.onsubmit = async event => {
     }
     if (!response.ok) throw new Error();
     const applicant = await response.json();
-    heading.textContent = String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
-    for (const [question, answer] of applicant.answers) {
-      const title = document.createElement('dt');
-      title.textContent = question;
-      const value = document.createElement('dd');
-      value.textContent = answer || '—';
-      answers.append(title, value);
-    }
-    form.hidden = true;
-    details.hidden = false;
-    status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
+    sessionToken = applicant.token;
+    try { sessionStorage.setItem(sessionKey, sessionToken); } catch {}
+    try { localStorage.setItem('choir-queue-number', String(applicant.id)); } catch {}
+    showAnswers(applicant);
   } catch {
     status.textContent = '暫時無法載入問卷，請稍後再試。';
   } finally {
@@ -82,8 +92,46 @@ form.onsubmit = async event => {
 };
 
 document.querySelector('#applicant-close').onclick = () => {
+  const token = sessionToken;
+  sessionToken = '';
+  try { sessionStorage.removeItem(sessionKey); } catch {}
   clearAnswers();
   status.textContent = '';
   form.hidden = false;
   numberInput.focus();
+  if (token) {
+    fetch('/api/applicant-logout', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: '{}', cache: 'no-store',
+    }).catch(() => {});
+  }
 };
+
+async function restoreSession() {
+  try { sessionToken = sessionStorage.getItem(sessionKey) || ''; } catch {}
+  if (!sessionToken) return;
+  submit.disabled = clear.disabled = true;
+  status.textContent = '正在恢復登入…';
+  try {
+    const response = await fetch('/api/applicant', {
+      headers: { Authorization: 'Bearer ' + sessionToken }, cache: 'no-store',
+    });
+    if (response.status === 401) {
+      sessionToken = '';
+      try { sessionStorage.removeItem(sessionKey); } catch {}
+      status.textContent = '登入已到期，請重新登入。';
+      return;
+    }
+    if (!response.ok) throw new Error();
+    showAnswers(await response.json());
+  } catch {
+    status.textContent = '暫時無法恢復登入，可重新登入。';
+  } finally {
+    submit.disabled = clear.disabled = false;
+  }
+}
+
+restoreSession();
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload();
+});

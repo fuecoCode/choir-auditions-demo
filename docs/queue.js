@@ -6,6 +6,7 @@ const stages = ['interview', 'audition'];
 let snapshot = null;
 let polling = false;
 let own = parseNumber(new URLSearchParams(location.search).get('number'));
+try { own ??= parseNumber(localStorage.getItem('choir-queue-number')); } catch {}
 
 function parseNumber(value) {
   return value && /^[0-9]{1,9}$/.test(value) && Number(value) > 0 ? Number(value) : null;
@@ -48,12 +49,31 @@ document.querySelector('#number-form').onsubmit = event => {
     return;
   }
   own = entered;
+  try { localStorage.setItem('choir-queue-number', String(own)); } catch {}
   const url = new URL(location.href);
   url.searchParams.set('number', own);
   history.replaceState(null, '', url);
   numberEditor.open = false;
   render();
 };
+
+async function useApplicantSession() {
+  try {
+    const token = sessionStorage.getItem('choir-applicant-session');
+    if (!token) return;
+    const response = await demoFetch('/api/applicant-session', {
+      headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
+    });
+    if (response.status === 401) sessionStorage.removeItem('choir-applicant-session');
+    if (!response.ok) return;
+    const { id } = await response.json();
+    own = id;
+    numberEditor.hidden = true;
+    render();
+  } catch {
+    // The public queue can still show the remembered number.
+  }
+}
 
 async function refresh() {
   if (polling) return;
@@ -75,8 +95,12 @@ async function refresh() {
 }
 
 render();
+useApplicantSession();
 refresh();
 setInterval(refresh, 5000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload();
 });
