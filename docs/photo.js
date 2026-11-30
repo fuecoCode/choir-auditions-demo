@@ -71,14 +71,24 @@ function photoSection(person, path, token) {
   const gallery = element('input', { type: 'file', accept: 'image/*', hidden: true });
   const take = button('現場拍照', () => camera.click());
   const pick = button('選擇照片', () => gallery.click());
+  let etag;
+  let showingOriginal = false;
 
   function setBusy(busy) {
     take.disabled = pick.disabled = busy;
   }
 
   async function loadPhoto() {
-    const response = await demoFetch('/api/' + path, { headers: { Authorization: 'Bearer ' + token } });
+    const headers = { Authorization: 'Bearer ' + token };
+    if (etag) headers['If-None-Match'] = etag;
+    const response = await demoFetch('/api/' + path, { headers, cache: 'no-store' });
+    if (response.status === 304) return;
     if (response.status === 404) {
+      if (showingOriginal) return;
+      showingOriginal = true;
+      etag = undefined;
+      image.hidden = true;
+      empty.hidden = false;
       if (!submitted) {
         status.textContent = '尚未提供照片';
         return;
@@ -108,6 +118,8 @@ function photoSection(person, path, token) {
       image.hidden = false;
       empty.hidden = true;
       status.textContent = '';
+      etag = response.headers.get('ETag');
+      showingOriginal = false;
     } catch {
       image.hidden = true;
       empty.hidden = false;
@@ -139,10 +151,27 @@ function photoSection(person, path, token) {
       }
     };
   }
-  setBusy(true);
-  loadPhoto().catch(error => { status.textContent = error.message; }).finally(() => setBusy(false));
-  return element('div', { className: 'photo-section' }, image, empty,
+  const section = element('div', { className: 'photo-section' }, image, empty,
     element('div', {}, element('strong', {}, '應試者照片'),
       element('div', { className: 'row photo-actions' }, take, pick), status, originalLink, camera, gallery));
+  async function refresh() {
+    if (take.disabled) return;
+    setBusy(true);
+    try {
+      await loadPhoto();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      setBusy(false);
+    }
+  }
+  refresh();
+  if (path.startsWith('photos/')) {
+    const timer = setInterval(() => {
+      if (!section.isConnected) clearInterval(timer);
+      else if (!document.hidden) refresh();
+    }, 5000);
+  }
+  return section;
 }
 

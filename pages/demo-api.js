@@ -15,10 +15,15 @@ async function demoFetch(url, options = {}) {
     localStorage.setItem(demoKey, JSON.stringify(state));
     return reply(data);
   }
-  function photoResponse(jpeg) {
-    return jpeg ? new Response(Uint8Array.from(atob(jpeg), c => c.charCodeAt(0)), {
-      headers: { 'Content-Type': 'image/jpeg' },
-    }) : error('尚未上傳照片。', 404);
+  async function photoResponse(jpeg) {
+    if (!jpeg) return error('尚未上傳照片。', 404);
+    const bytes = Uint8Array.from(atob(jpeg), c => c.charCodeAt(0));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const etag = '"' + Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') + '"';
+    if (new Headers(options.headers).get('If-None-Match') === etag) {
+      return new Response(null, { status: 304, headers: { ETag: etag } });
+    }
+    return new Response(bytes, { headers: { 'Content-Type': 'image/jpeg', ETag: etag } });
   }
   const judgeCount = state.judgeCount ?? 3;
   const slots = Array.from({ length: judgeCount }, (_, i) => ({ id: i + 1, taken: false }));
@@ -70,6 +75,7 @@ async function demoFetch(url, options = {}) {
       if (payload) {
         state.submittedPhotos ??= {};
         state.submittedPhotos[person.id] = payload.jpeg;
+        state.photos[person.id] = payload.jpeg;
         return save({ ok: true });
       }
       return photoResponse(state.submittedPhotos?.[person.id]);

@@ -2,6 +2,7 @@ import argparse
 import base64
 import binascii
 import csv
+import hashlib
 import hmac
 import io
 import json
@@ -295,11 +296,13 @@ class RequestError(ValueError):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_content(self, status, content, mime):
+    def send_content(self, status, content, mime, etag=None):
         self.send_response(status)
         self.send_header('Content-Type', mime if mime.startswith('image/') else mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(content)))
         self.send_header('Cache-Control', 'no-store')
+        if etag:
+            self.send_header('ETag', etag)
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy',
@@ -343,7 +346,14 @@ class Handler(BaseHTTPRequestHandler):
             logging.error('資料庫操作失敗：%s', self.command)
             status, result = 500, {'error': '資料庫暫時無法完成操作，請重試。'}
         if isinstance(result, bytes):
-            self.send_content(status, result, 'image/jpeg')
+            etag = '"' + hashlib.sha256(result).hexdigest() + '"'
+            if self.headers.get('If-None-Match') == etag:
+                self.send_response(304)
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('ETag', etag)
+                self.end_headers()
+                return
+            self.send_content(status, result, 'image/jpeg', etag)
         else:
             self.send_content(status, json.dumps(result, ensure_ascii=False).encode(), 'application/json')
 
@@ -571,6 +581,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not record or record['name'] != session[1] or applicant_phone(record['answers']) != session[2]:
                         raise RequestError('請重新登入面試者專區。', 401)
                     db.execute('INSERT INTO applicant_submitted_photos VALUES (?, ?) '
+                               'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
+                    db.execute('INSERT INTO applicant_photos(applicant, jpeg) VALUES (?, ?) '
                                'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
             return {'ok': True}
         with db:
