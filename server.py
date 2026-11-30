@@ -189,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy',
-                         "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
+                         "default-src 'self'; img-src 'self' blob: https:; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(content)
 
@@ -385,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == 'GET':
             record = db.execute('SELECT jpeg FROM applicant_photos WHERE applicant=?', (applicant,)).fetchone()
             if record is None:
-                raise RequestError('尚未上傳大頭照。', 404)
+                raise RequestError('尚未上傳照片。', 404)
             return record['jpeg']
 
         encoded = body.get('jpeg')

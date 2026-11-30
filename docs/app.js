@@ -187,10 +187,42 @@ async function photoJPEG(file) {
   }
 }
 
+function questionnairePhoto(answers) {
+  const value = answers.find(([question]) => question.startsWith('可辨識的個人臉照'))?.[1] ?? '';
+  for (const part of value.split(/[,，\n]+/)) {
+    let original;
+    try {
+      original = new URL(part.trim());
+    } catch {
+      continue;
+    }
+    if (original.protocol !== 'https:' || original.username || original.password) continue;
+    const fileId = original.hostname === 'drive.google.com'
+      ? original.pathname.match(/^\/file\/d\/([\w-]+)/)?.[1] ?? original.searchParams.get('id')
+      : null;
+    if (fileId && /^[\w-]+$/.test(fileId)) {
+      const preview = new URL('https://drive.google.com/thumbnail');
+      preview.searchParams.set('id', fileId);
+      preview.searchParams.set('sz', 'w400');
+      const resourceKey = original.searchParams.get('resourcekey');
+      if (resourceKey) preview.searchParams.set('resourcekey', resourceKey);
+      return { link: original.href, preview: preview.href };
+    }
+    return { link: original.href, preview: original.href };
+  }
+  return null;
+}
+
 function photoSection(person) {
   const path = 'photos/' + person.id;
   const token = judgeToken;
-  const image = element('img', { className: 'portrait', alt: person.name + '的大頭照', hidden: true });
+  const submitted = questionnairePhoto(person.answers);
+  const originalLink = submitted ? element('a', {
+    href: submitted.link, target: '_blank', rel: 'noopener noreferrer', textContent: '開啟報名照片原連結',
+  }) : null;
+  const image = element('img', {
+    className: 'portrait', alt: person.name + '的照片', hidden: true, referrerPolicy: 'no-referrer',
+  });
   const empty = element('div', { className: 'portrait placeholder', ariaHidden: 'true' },
     Array.from(person.name)[0]);
   const status = element('p', { className: 'muted', role: 'status' }, '載入照片中…');
@@ -207,7 +239,25 @@ function photoSection(person) {
   async function loadPhoto() {
     const response = await demoFetch('/api/' + path, { headers: { Authorization: 'Bearer ' + token } });
     if (response.status === 404) {
-      status.textContent = '尚未上傳大頭照';
+      if (!submitted) {
+        status.textContent = '尚未提供照片';
+        return;
+      }
+      let timeout;
+      try {
+        image.src = submitted.preview;
+        await Promise.race([image.decode(), new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('照片預覽逾時')), 5000);
+        })]);
+        image.hidden = false;
+        empty.hidden = true;
+        status.textContent = '報名表提供的照片';
+      } catch {
+        image.removeAttribute('src');
+        status.textContent = '照片無法預覽，可開啟原連結查看。';
+      } finally {
+        clearTimeout(timeout);
+      }
       return;
     }
     if (!response.ok) throw new Error('無法載入照片，請重新開啟應試資料。');
@@ -231,13 +281,13 @@ function photoSection(person) {
     picker.onchange = async () => {
       const file = picker.files[0];
       picker.value = '';
-      if (!file || (!image.hidden && !confirm('要更換這位應試者的大頭照嗎？'))) return;
+      if (!file || (!image.hidden && !confirm('要更換這位應試者的照片嗎？'))) return;
       setBusy(true);
       status.textContent = '上傳照片中…';
       try {
         await api(path, token, { jpeg: await photoJPEG(file) });
         await loadPhoto();
-        status.textContent = '大頭照已儲存';
+        status.textContent = '照片已儲存';
       } catch (error) {
         status.textContent = error.message;
       } finally {
@@ -248,8 +298,8 @@ function photoSection(person) {
   setBusy(true);
   loadPhoto().catch(error => { status.textContent = error.message; }).finally(() => setBusy(false));
   return element('div', { className: 'photo-section' }, image, empty,
-    element('div', {}, element('strong', {}, '應試者大頭照'),
-      element('div', { className: 'row photo-actions' }, take, pick), status, camera, gallery));
+    element('div', {}, element('strong', {}, '應試者照片'),
+      element('div', { className: 'row photo-actions' }, take, pick), status, originalLink, camera, gallery));
 }
 
 const pitchOptions = Array.from({ length: 49 }, (_, i) => {
