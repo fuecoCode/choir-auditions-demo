@@ -26,10 +26,17 @@ async function demoFetch(url, options = {}) {
     return new Response(bytes, { headers: { 'Content-Type': 'image/jpeg', ETag: etag } });
   }
   const judgeCount = state.judgeCount ?? 3;
-  const slots = Array.from({ length: judgeCount }, (_, i) => ({ id: i + 1, taken: false }));
-  const judges = slots.map(({ id }) => ({ id, name: state.judges[id] || '展示考官 ' + id }));
+  const interviewCount = state.interviewCount ?? 0;
+  const slots = [['audition', judgeCount], ['interview', interviewCount]].flatMap(([stage, count]) =>
+    Array.from({ length: count }, (_, i) => ({ stage, id: i + 1, taken: false })));
+  const judgeKey = ({ stage, id }) => stage === 'interview' ? 'interview-' + id : String(id);
+  const judges = slots.filter(slot => slot.stage === 'audition' || state.judges[judgeKey(slot)])
+    .map(({ stage, id }) => ({ stage, id, name: state.judges[judgeKey({ stage, id })] || '展示考官 ' + id }));
+  const interviewNotes = Object.values(state.interviewNotes ?? {})
+    .sort((a, b) => a.applicant - b.applicant || a.judge - b.judge);
+  const updatedAt = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
   const summarize = person => {
-    const reviews = judges.flatMap(judge => {
+    const reviews = judges.filter(judge => judge.stage === 'audition').flatMap(judge => {
       const review = state.reviews[person.id + ':' + judge.id];
       return review ? [{ judge: judge.id, ...review, golden: state.goldenChoices?.[judge.id] === person.id }] : [];
     });
@@ -44,10 +51,16 @@ async function demoFetch(url, options = {}) {
     return payload?.password === 'demo'
       ? reply({ admin: true, judge: true }) : error('工作人員密碼有誤。', 401);
   }
-  if (route === 'join' && slots.some(slot => slot.id === payload?.id) && payload.name?.trim()) {
+  if (route === 'join') {
+    const stage = payload?.stage ?? 'audition';
+    if (!slots.some(slot => slot.stage === stage && slot.id === payload?.id) ||
+        typeof payload.name !== 'string' || !payload.name.trim() || payload.name.trim().length > 40) {
+      return error('請選擇考官類型、編號並填寫姓名。');
+    }
     if (payload.password !== 'demo') return error('面試官密碼有誤。', 401);
-    state.judges[payload.id] = payload.name.trim();
-    return save({ token: 'staff-judge-' + payload.id });
+    const key = judgeKey({ stage, id: payload.id });
+    state.judges[key] = payload.name.trim();
+    return save({ token: 'staff-judge-' + key });
   }
   if (route === 'queue' && !payload) return reply(state.queues);
   if (route === 'applicant' && payload) {
@@ -83,8 +96,15 @@ async function demoFetch(url, options = {}) {
     if (route === 'applicant-session') return reply({ id: person.id });
     return reply({ id: person.id, name: person.name, answers: person.answers });
   }
-  if (route === 'results' || route === 'results-unlock' || route === 'queue' || route === 'judge-slots') {
+  const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
+  if (questionnaire || route === 'results' || route === 'results-unlock' || route === 'queue' || route === 'judge-slots') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (questionnaire) {
+      if (options.method === 'POST') return error('操作有誤。');
+      if (questionnaire[2]) return photoResponse(state.photos[questionnaire[1]] ?? state.submittedPhotos?.[questionnaire[1]]);
+      const person = seed.applicants.find(applicant => applicant.id === Number(questionnaire[1]));
+      return person ? reply(person) : error('找不到這位應試者。', 404);
+    }
     if (route === 'results-unlock') {
       if (payload?.finished !== true) return error('請先確認本場測試已結束。');
       if (payload.password !== 'demo-results') return error('評分總表密碼有誤。', 403);
@@ -113,16 +133,23 @@ async function demoFetch(url, options = {}) {
       }
       const applicants = resultsUnlocked ? seed.applicants.map(summarize)
         : seed.applicants.map(({ id, name }) => ({ id, name }));
-      return reply({ judges, applicants, queues: state.queues, judgeCount, resultsUnlocked,
+      return reply({ judges, applicants, queues: state.queues, judgeCount, interviewCount, interviewNotes, resultsUnlocked,
         ...(resultsUnlocked ? { admissions } : {}) });
     }
     if (route === 'judge-slots') {
       const count = payload?.count;
-      if (!Number.isInteger(count) || count < 1 || count > 99) return error('考官名額須為 1 至 99 位。');
-      const used = Math.max(0, ...Object.keys(state.judges).map(Number),
-        ...Object.keys(state.reviews).map(key => Number(key.split(':')[1])));
+      const stage = payload?.stage ?? 'audition';
+      if (!['audition', 'interview'].includes(stage)) return error('請選擇考官類型。');
+      const minimum = stage === 'interview' ? 0 : 1;
+      if (!Number.isInteger(count) || count < minimum || count > 99) {
+        return error('考官名額須為 ' + minimum + ' 至 99 位。');
+      }
+      const used = Math.max(0, ...judges.filter(judge => judge.stage === stage && state.judges[judgeKey(judge)])
+        .map(judge => judge.id), ...(stage === 'audition'
+        ? Object.keys(state.reviews).map(key => Number(key.split(':')[1])) : []));
       if (used > count) return error(used + ' 號考官已登記或已有評分，請保留其名額。', 409);
-      state.judgeCount = count;
+      if (stage === 'interview') state.interviewCount = count;
+      else state.judgeCount = count;
       return save({ count });
     }
     const queue = state.queues[payload.stage];
@@ -131,12 +158,38 @@ async function demoFetch(url, options = {}) {
     state.queues[payload.stage] = { current: payload.current, next: payload.next };
     return save(state.queues[payload.stage]);
   }
-  const judge = judges.find(person => token === 'staff-judge-' + person.id);
-  if (!judge || !state.judges[judge.id]) return error('請先登記考官。', 401);
-  if (route === 'roster') return reply({ judge: { ...judge, goldenApplicant: state.goldenChoices?.[judge.id] ?? null },
-    applicants: seed.applicants.map(person => ({
-    ...person, review: state.reviews[person.id + ':' + judge.id] || null,
-  })) });
+  const judge = judges.find(person => token === 'staff-judge-' + judgeKey(person));
+  if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
+  const interview = judge.stage === 'interview';
+  const notesPath = route.match(/^interview-notes\/([1-9][0-9]{0,8})$/);
+  if (notesPath && options.method !== 'POST') {
+    if (interview) return error('此考官類型無法查閱這項紀錄。', 403);
+    const applicant = Number(notesPath[1]);
+    if (!seed.applicants.some(person => person.id === applicant)) return error('找不到應試者。', 404);
+    return reply({ notes: interviewNotes.filter(entry => entry.applicant === applicant)
+      .map(({ judge: id, note }) => ({ id, name: state.judges[judgeKey({ stage: 'interview', id })], note })) });
+  }
+  if (route === 'roster') return reply({
+    judge: { ...judge, goldenApplicant: interview ? null : state.goldenChoices?.[judge.id] ?? null },
+    applicants: seed.applicants.map(person => {
+      const key = person.id + ':' + judge.id;
+      const note = state.interviewNotes?.[key]?.note;
+      return { ...person, review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
+    }),
+  });
+  if (['review', 'interview-note'].includes(route)) {
+    if (interview !== (route === 'interview-note')) return error('此考官類型無法提交這項紀錄。', 403);
+    if (!seed.applicants.some(person => person.id === payload?.applicant)) return error('找不到應試者。', 404);
+  }
+  if (route === 'interview-note') {
+    const note = typeof payload.note === 'string' ? payload.note.trim() : '';
+    if (!note || note.length > 1000 || note.includes('\0')) return error('請填寫 1 至 1000 字的面談紀錄。');
+    state.interviewNotes ??= {};
+    state.interviewNotes[payload.applicant + ':' + judge.id] = {
+      applicant: payload.applicant, judge: judge.id, note, updated: updatedAt(),
+    };
+    return save({ ok: true });
+  }
   if (route === 'review') {
     if (payload.golden) {
       state.goldenChoices ??= {};
@@ -145,13 +198,14 @@ async function demoFetch(url, options = {}) {
       state.goldenChoices[judge.id] = payload.applicant;
     }
     state.reviews[payload.applicant + ':' + judge.id] = {
-      scores: payload.scores, notes: payload.notes, updated: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      scores: payload.scores, notes: payload.notes, updated: updatedAt(),
     };
     return save({ ok: true });
   }
   if (route.startsWith('photos/')) {
     const id = route.split('/')[1];
     if (payload) {
+      if (interview) return error('面談考官只能查看應試者照片。', 403);
       state.photos[id] = payload.jpeg;
       return save({ ok: true });
     }

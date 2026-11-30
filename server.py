@@ -148,13 +148,15 @@ def store_roster(db, source):
         roster = parse_roster(source, db.execute('SELECT id, answers FROM applicants'))
         for number, name, answers in roster:
             previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
-            scored = db.execute('SELECT 1 FROM reviews WHERE applicant=? LIMIT 1', (number,)).fetchone()
+            reviewed = db.execute('SELECT 1 FROM reviews WHERE applicant=? '
+                                  'UNION ALL SELECT 1 FROM interview_notes WHERE applicant=? LIMIT 1',
+                                  (number, number)).fetchone()
             photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=? '
                                       'UNION ALL SELECT 1 FROM applicant_submitted_photos WHERE applicant=?',
                                       (number, number)).fetchone()
             admitted = db.execute('SELECT 1 FROM admissions WHERE applicant=?', (number,)).fetchone()
-            if previous and previous['name'] != name and (scored or photographed or admitted):
-                raise ValueError(f'編號 {number} 已有評分、照片或錄取紀錄，匯入資料的姓名與原資料不同。')
+            if previous and previous['name'] != name and (reviewed or photographed or admitted):
+                raise ValueError(f'編號 {number} 已有評分、面談、照片或錄取紀錄，匯入資料的姓名與原資料不同。')
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
     return len(roster)
@@ -273,6 +275,14 @@ def initialize(db):
         scores TEXT NOT NULL, notes TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY(applicant, judge)
     );
+    CREATE TABLE IF NOT EXISTS interview_notes(
+        applicant INTEGER REFERENCES applicants(id), judge INTEGER REFERENCES judges(id),
+        note TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(applicant, judge)
+    );
+    CREATE TABLE IF NOT EXISTS interview_settings(
+        id INTEGER PRIMARY KEY CHECK(id = 1), judges INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS golden_choices(
         judge INTEGER PRIMARY KEY, applicant INTEGER NOT NULL,
         FOREIGN KEY(applicant, judge) REFERENCES reviews(applicant, judge)
@@ -290,7 +300,21 @@ def queue_status(db):
     return queues
 
 
-def judge_count(db):
+# Existing judge IDs belong to the audition. Interview slots use a separate ID range.
+JUDGE_OFFSETS = {'audition': 0, 'interview': 100}
+
+
+def judge_slot(judge):
+    result = dict(judge)
+    result['stage'] = 'interview' if judge['id'] > JUDGE_OFFSETS['interview'] else 'audition'
+    result['id'] -= JUDGE_OFFSETS[result['stage']]
+    return result
+
+
+def judge_count(db, stage='audition'):
+    if stage == 'interview':
+        row = db.execute('SELECT judges FROM interview_settings WHERE id=1').fetchone()
+        return row['judges'] if row else 0
     return db.execute('SELECT judges FROM settings').fetchone()['judges']
 
 
@@ -375,7 +399,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('GET', '/api/config'):
             db.execute('BEGIN')
             taken = {r['id'] for r in db.execute("SELECT id FROM judges WHERE token NOT LIKE 'released:%'")}
-            return {'slots': [{'id': i, 'taken': i in taken} for i in range(1, judge_count(db) + 1)],
+            return {'slots': [{'id': i, 'stage': stage, 'taken': i + offset in taken}
+                              for stage, offset in JUDGE_OFFSETS.items()
+                              for i in range(1, judge_count(db, stage) + 1)],
                     'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo}
         if route == ('GET', '/api/queue'):
             return queue_status(db)
@@ -414,6 +440,9 @@ class Handler(BaseHTTPRequestHandler):
             return {'ok': True}
         if route == ('POST', '/api/join'):
             number, name = body.get('id'), body.get('name')
+            stage = body.get('stage', 'audition')
+            if stage not in tuple(JUDGE_OFFSETS):
+                raise RequestError('請選擇考官類型。')
             if type(number) is not int or not 1 <= number <= 99:
                 raise RequestError('請選擇有效的考官編號。')
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
@@ -429,27 +458,38 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with db:
                     db.execute('BEGIN IMMEDIATE')
-                    if number > judge_count(db):
+                    if number > judge_count(db, stage):
                         raise RequestError('請選擇有效的考官編號。')
                     cursor = db.execute(
                         "INSERT INTO judges VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                         "token=excluded.token WHERE judges.token LIKE 'released:%' AND judges.name=excluded.name",
-                        (number, name.strip(), judge_token))
+                        (number + JUDGE_OFFSETS[stage], name.strip(), judge_token))
                     if not cursor.rowcount:
                         raise RequestError('此編號已使用，或姓名與原登記不符。', 409)
             except sqlite3.IntegrityError:
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
-        if self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
+        questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
+        if questionnaire or self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
+            if questionnaire and self.command == 'GET':
+                if questionnaire[2]:
+                    return self.photo(db, int(questionnaire[1]), token, body)
+                person = db.execute('SELECT id, name, answers FROM applicants WHERE id=?',
+                                    (int(questionnaire[1]),)).fetchone()
+                if not person:
+                    raise RequestError('找不到這位應試者。', 404)
+                return {**dict(person), 'answers': json.loads(person['answers'])}
             if route == ('POST', '/api/import') and isinstance(body.get('csv'), str):
                 return {'count': store_roster(db, body['csv'])}
             if route == ('POST', '/api/release'):
                 number = body.get('id')
-                if type(number) is not int or number < 1:
+                stage = body.get('stage', 'audition')
+                if type(number) is not int or not 1 <= number <= 99 or stage not in tuple(JUDGE_OFFSETS):
                     raise RequestError('考官編號有誤。')
+                number += JUDGE_OFFSETS[stage]
                 with db:
                     existing = db.execute('SELECT 1 FROM judges WHERE id=?', (number,)).fetchone()
                     if not existing:
@@ -470,30 +510,57 @@ class Handler(BaseHTTPRequestHandler):
             if route == ('POST', '/api/queue'):
                 return self.update_queue(db, body)
             if route == ('POST', '/api/judge-slots'):
-                return self.update_judge_slots(db, body.get('count'))
+                return self.update_judge_slots(db, body.get('count'), body.get('stage', 'audition'))
             raise RequestError('操作有誤。', 400)
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
-        if not photo_path and route not in (('GET', '/api/roster'), ('POST', '/api/review')):
+        notes_path = re.fullmatch(r'/api/interview-notes/([1-9][0-9]{0,8})', self.path) if self.command == 'GET' else None
+        if not (photo_path or notes_path) and route not in (
+            ('GET', '/api/roster'), ('POST', '/api/review'), ('POST', '/api/interview-note')
+        ):
             raise RequestError('找不到頁面。', 404)
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
         if not judge or not token.startswith('staff:'):
             raise RequestError('請先選擇考官編號及填寫姓名。', 401)
+        interview = judge_slot(judge)['stage'] == 'interview'
         if photo_path:
+            if interview and self.command != 'GET':
+                raise RequestError('面談考官只能查看應試者照片。', 403)
             return self.photo(db, int(photo_path[1]), token, body)
+        if notes_path:
+            if interview:
+                raise RequestError('此考官類型無法查閱這項紀錄。', 403)
+            applicant = int(notes_path[1])
+            if not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
+                raise RequestError('找不到應試者。', 404)
+            return {'notes': [dict(row) for row in db.execute(
+                'SELECT j.id-? AS id, j.name, n.note FROM interview_notes n '
+                'JOIN judges j ON j.id=n.judge WHERE n.applicant=? ORDER BY j.id',
+                (JUDGE_OFFSETS['interview'], applicant))]}
         if route == ('GET', '/api/roster'):
             db.execute('BEGIN')
             roster = [dict(row) for row in db.execute('SELECT * FROM applicants ORDER BY id')]
-            reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
-                       for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
+            if interview:
+                reviews = {row['applicant']: {'note': row['note']} for row in db.execute(
+                    'SELECT applicant, note FROM interview_notes WHERE judge=?', (judge['id'],))}
+                golden = None
+            else:
+                reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
+                           for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
+                golden = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
             for applicant in roster:
                 applicant['answers'] = json.loads(applicant['answers'])
                 applicant['review'] = reviews.get(applicant['id'])
-            golden = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
-            return {'judge': {**dict(judge), 'goldenApplicant': golden['applicant'] if golden else None},
+            return {'judge': {**judge_slot(judge), 'goldenApplicant': golden['applicant'] if golden else None},
                     'applicants': roster}
+        if interview != (self.path == '/api/interview-note'):
+            raise RequestError('此考官類型無法提交這項紀錄。', 403)
         applicant, scores, notes = (body.get(key) for key in ('applicant', 'scores', 'notes'))
-        if type(applicant) is not int or not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
+        if type(applicant) is not int or not 1 <= applicant <= 999_999_999 or not db.execute(
+            'SELECT 1 FROM applicants WHERE id=?', (applicant,)
+        ).fetchone():
             raise RequestError('找不到應試者。', 404)
+        if interview:
+            return self.save_interview_note(db, applicant, token, body.get('note'))
         if not isinstance(scores, list) or len(scores) != len(ITEMS) or any(
             type(score) is not int or not 1 <= score <= self.server.score_max for score in scores
         ):
@@ -521,15 +588,36 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError('你已使用這場的 Golden 機會。請更新名單後再儲存評分。', 409)
         return {'ok': True}
 
-    def update_judge_slots(self, db, count):
-        if type(count) is not int or not 1 <= count <= 99:
-            raise RequestError('考官名額須為 1 至 99 位。')
+    def save_interview_note(self, db, applicant, token, note):
+        if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000 or '\x00' in note:
+            raise RequestError('請填寫 1 至 1000 字的面談紀錄。')
+        with db:
+            cursor = db.execute('INSERT INTO interview_notes(applicant, judge, note) '
+                                'SELECT ?, id, ? FROM judges WHERE token=? '
+                                'ON CONFLICT(applicant, judge) DO UPDATE SET note=excluded.note, '
+                                'updated=CURRENT_TIMESTAMP', (applicant, note.strip(), token))
+            if not cursor.rowcount:
+                raise RequestError('考官裝置已變更，請重新進入。', 401)
+        return {'ok': True}
+
+    def update_judge_slots(self, db, count, stage):
+        if stage not in tuple(JUDGE_OFFSETS):
+            raise RequestError('請選擇考官類型。')
+        minimum = 0 if stage == 'interview' else 1
+        if type(count) is not int or not minimum <= count <= 99:
+            raise RequestError(f'考官名額須為 {minimum} 至 99 位。')
+        offset = JUDGE_OFFSETS[stage]
         with db:
             db.execute('BEGIN IMMEDIATE')
-            used = db.execute('SELECT MAX(id) AS max_id FROM judges').fetchone()['max_id']
+            used = db.execute('SELECT MAX(id)-? AS max_slot FROM judges WHERE id BETWEEN ? AND ?',
+                              (offset, offset + 1, offset + 99)).fetchone()['max_slot']
             if used is not None and used > count:
                 raise RequestError(f'{used} 號考官已登記，名額至少須保留到 {used} 位。', 409)
-            db.execute('UPDATE settings SET judges=?', (count,))
+            if stage == 'interview':
+                db.execute('INSERT INTO interview_settings VALUES (1, ?) '
+                           'ON CONFLICT(id) DO UPDATE SET judges=excluded.judges', (count,))
+            else:
+                db.execute('UPDATE settings SET judges=?', (count,))
         return {'count': count}
 
     def applicant_login(self, db, name, entered_phone):
@@ -669,10 +757,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def results(self, db, unlocked):
         db.execute('BEGIN')
-        judges = [dict(row) for row in db.execute(
+        judges = [judge_slot(row) for row in db.execute(
             "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
-                  'resultsUnlocked': unlocked}
+                  'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked,
+                  'interviewNotes': [dict(row) for row in db.execute(
+                      'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
+                      'FROM interview_notes n ORDER BY n.applicant, n.judge',
+                      (JUDGE_OFFSETS['interview'],))]}
         if not unlocked:
             return {**result, 'applicants': [dict(row) for row in db.execute('SELECT id, name FROM applicants ORDER BY id')]}
         reviews = {}

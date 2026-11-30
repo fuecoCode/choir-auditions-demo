@@ -48,7 +48,7 @@ function questionnairePhoto(value) {
   return null;
 }
 
-function photoSection(person, path, token) {
+function photoSection(person, path, token, { readOnly = false } = {}) {
   function element(tag, attrs, ...children) {
     const node = Object.assign(document.createElement(tag), attrs);
     node.append(...children.filter(child => child != null));
@@ -81,16 +81,17 @@ function photoSection(person, path, token) {
   const empty = element('div', { className: 'portrait placeholder', ariaHidden: 'true' },
     Array.from(person.name)[0]);
   const status = element('p', { className: 'muted', role: 'status' }, '載入照片中…');
-  const camera = element('input', { type: 'file', accept: 'image/*', hidden: true });
-  camera.setAttribute('capture', 'environment');
-  const gallery = element('input', { type: 'file', accept: 'image/*', hidden: true });
-  const take = button('現場拍照', () => camera.click());
-  const pick = button('選擇照片', () => gallery.click());
+  const camera = readOnly ? null : element('input', { type: 'file', accept: 'image/*', hidden: true });
+  camera?.setAttribute('capture', 'environment');
+  const gallery = readOnly ? null : element('input', { type: 'file', accept: 'image/*', hidden: true });
+  const take = camera ? button('現場拍照', () => camera.click()) : null;
+  const pick = gallery ? button('選擇照片', () => gallery.click()) : null;
   const reload = button('重新整理照片', refresh);
   let etag;
 
   function setBusy(busy) {
-    take.disabled = pick.disabled = reload.disabled = busy;
+    reload.disabled = busy;
+    if (!readOnly) take.disabled = pick.disabled = busy;
   }
 
   async function loadPhoto() {
@@ -138,13 +139,13 @@ function photoSection(person, path, token) {
     } catch {
       zoom.hidden = true;
       empty.hidden = false;
-      throw new Error('無法顯示照片，請重新上傳。');
+      throw new Error(readOnly ? '無法顯示照片。' : '無法顯示照片，請重新上傳。');
     } finally {
       URL.revokeObjectURL(source);
     }
   }
 
-  for (const picker of [camera, gallery]) {
+  for (const picker of [camera, gallery].filter(Boolean)) {
     picker.onchange = async () => {
       const file = picker.files[0];
       picker.value = '';
