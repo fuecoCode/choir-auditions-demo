@@ -129,3 +129,4 @@ main > nav + #app { margin-top: 1.25rem; }
 .total-bar::-webkit-meter-optimum-value { background: var(--green); }
 .total-bar::-moz-meter-bar { background: var(--green); }
 .total-bar-value { font-variant-numeric: tabular-nums; }
+.judge-detail { border: 1px solid var(--line); border-radius: .65rem; padding: .5rem .75rem; }

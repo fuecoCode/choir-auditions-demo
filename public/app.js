@@ -406,6 +406,35 @@ function drawScoreChart(container, scores, maxScore, judgeCount) {
   container.replaceChildren(element('ul', { className: 'total-bars' }, bars));
 }
 
+function judgeReviewDetails(judges, applicants) {
+  const names = new Map(judges.map(judge => [judge.id, judge.name]));
+  const headers = ['編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes, '更新時間（UTC）'];
+  const groups = new Map();
+  for (const person of applicants) {
+    for (const review of person.reviews) {
+      if (!groups.has(review.judge)) groups.set(review.judge, []);
+      groups.get(review.judge).push([
+        number(person.id), person.name, number(review.judge), names.get(review.judge) ?? '', ...review.scores,
+        review.scores.reduce((sum, score) => sum + score, 0), review.golden ? '是' : '', ...review.notes, review.updated,
+      ]);
+    }
+  }
+  const ordered = [...groups].sort(([first], [second]) => first - second);
+  const sections = ordered.map(([id, rows]) => {
+    const name = names.get(id);
+    const title = number(id) + ' 號考官' + (name ? ' · ' + name : '');
+    return element('details', { className: 'judge-detail' },
+      element('summary', {}, element('strong', {}, title), element('small', {}, ' · ' + rows.length + ' 筆評分')),
+      dataTable(headers, rows),
+      element('div', { className: 'row metrics' },
+        button('下載 ' + number(id) + ' 號考官明細', () =>
+          download('考官' + number(id) + '評分明細.csv', [headers, ...rows]))));
+  });
+  const detail = panel(element('h2', {}, '考官評分明細'),
+    sections.length ? element('div', { className: 'stack' }, sections) : element('p', {}, '尚未收到考官評分。'));
+  return { detail, downloadAll: () => download('考官評分明細.csv', [headers, ...ordered.flatMap(([, rows]) => rows)]) };
+}
+
 function showResults({ judges, applicants, queues, judgeCount = config.slots.length, resultsUnlocked }) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
@@ -471,14 +500,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
       notify('已匯入 ' + count + ' 位應試者');
     }, label('CSV 檔案', file), submit('匯入名單')));
 
-  const judgeName = id => judges.find(judge => judge.id === id)?.name ?? '';
-  const detailHeaders = ['編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes, '更新時間（UTC）'];
-  const detailRows = applicants.flatMap(person => person.reviews.map(review => [
-    number(person.id), person.name, number(review.judge), judgeName(review.judge), ...review.scores,
-    review.scores.reduce((sum, score) => sum + score, 0), review.golden ? '是' : '', ...review.notes, review.updated,
-  ]));
-  const detail = element('details', {}, element('summary', {}, '考官評分明細'),
-    detailRows.length ? dataTable(detailHeaders, detailRows) : element('p', {}, '尚未收到考官評分。'));
+  const { detail, downloadAll } = resultsUnlocked ? judgeReviewDetails(judges, applicants) : {};
   const devices = element('details', {}, element('summary', {}, '考官裝置'),
     element('p', { className: 'muted' }, '釋放裝置後，考官可用原編號與原姓名重新登記，既有評分會保留。'),
     judges.map(judge => element('div', { className: 'row metrics' },
@@ -496,12 +518,12 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
       element('div', { className: 'row' }, chartTitle, chartScale), chart),
     region, element('div', { className: 'row metrics' },
       button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
-      button('下載考官明細', () => download('考官評分明細.csv', [detailHeaders, ...detailRows]))));
+      button('下載全部考官明細', downloadAll)));
   const rosterPanel = panel(element('h2', {}, '應試名單'),
     applicants.length ? dataTable(['受試編號', '稱呼'], applicants.map(person => [number(person.id), person.name]))
       : element('p', {}, '目前沒有應試資料。'));
   const sections = adminSections([
-    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, panel(detail)] : [resultsUnlockPanel()])],
+    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, detail] : [resultsUnlockPanel()])],
     ['queue', '現場叫號', queueControls(applicants, queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), rosterPanel],
     ['judges', '考官管理', judgeSlotControls(judgeCount),
