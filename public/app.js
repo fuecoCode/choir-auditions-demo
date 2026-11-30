@@ -218,7 +218,7 @@ function showReview(judge, person) {
   });
   const total = element('output', { className: 'summary' });
   let goldenSelected = false;
-  const golden = button('★ Golden｜特別想要', () => {
+  const golden = button('★ Golden｜I Want Him!!', () => {
     goldenSelected = !goldenSelected;
     golden.setAttribute('aria-pressed', String(goldenSelected));
     dirty = true;
