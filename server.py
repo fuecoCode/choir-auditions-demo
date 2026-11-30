@@ -28,6 +28,7 @@ LOGIN_ATTEMPTS_TOTAL = 300
 APPLICANT_SESSION_SECONDS = 8 * 60 * 60
 RESULTS_SESSION_SECONDS = 8 * 60 * 60
 ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
+          '/judge': ('judge.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
           '/applicant/queue': ('queue.html', 'text/html'), '/applicant/queue/': ('queue.html', 'text/html'),

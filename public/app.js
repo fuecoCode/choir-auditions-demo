@@ -1,6 +1,6 @@
 const app = document.querySelector('#app');
-const judgeTab = document.querySelector('#judge-tab');
-const adminTab = document.querySelector('#admin-tab');
+const workspace = document.body.dataset.workspace;
+const passwordStorageKey = 'choir-' + workspace + '-password';
 const staffNav = document.querySelector('#staff-nav');
 let access;
 let staffPassword = '';
@@ -9,7 +9,6 @@ let judgeToken = localStorage.getItem('choir-judge') || '';
 let adminKey = '';
 let resultsToken = sessionStorage.getItem('choir-results-token') || '';
 let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
-let tab = 'judge';
 let dirty = false;
 let noticeTimer;
 let viewRequest = 0;
@@ -79,19 +78,16 @@ window.addEventListener('beforeunload', event => {
   }
 });
 
-async function show(next = tab) {
+async function show() {
   const request = ++viewRequest;
   if (!access) return showStaffLogin();
-  tab = access[next] ? next : access.judge ? 'judge' : 'admin';
   dirty = false;
   app.replaceChildren(element('p', {}, '載入中…'));
-  judgeTab.setAttribute('aria-current', tab === 'judge' ? 'page' : 'false');
-  adminTab.setAttribute('aria-current', tab === 'admin' ? 'page' : 'false');
   try {
     const settings = await api('config');
     if (request !== viewRequest) return;
     config = settings;
-    if (tab === 'admin') {
+    if (workspace === 'admin') {
       const result = await api('results', adminKey);
       if (request === viewRequest) showResults(result);
     } else {
@@ -102,7 +98,7 @@ async function show(next = tab) {
   } catch (error) {
     if (request !== viewRequest) return;
     if (error.status === 401) {
-      if (tab === 'admin') return clearStaffSession();
+      if (workspace === 'admin') return clearStaffSession();
       else { judgeToken = ''; localStorage.removeItem('choir-judge'); }
       return show();
     }
@@ -117,15 +113,14 @@ function clearStaffSession() {
   staffPassword = '';
   staffNav.hidden = true;
   adminKey = '';
-  resultsToken = '';
-  sessionStorage.removeItem('choir-staff-password');
-  sessionStorage.removeItem('choir-admin');
-  sessionStorage.removeItem('choir-results-token');
+  sessionStorage.removeItem(passwordStorageKey);
+  if (workspace === 'admin') {
+    resultsToken = '';
+    sessionStorage.removeItem('choir-results-token');
+  }
   showStaffLogin();
 }
 
-judgeTab.onclick = () => { if (mayLeave()) show('judge'); };
-adminTab.onclick = () => { if (mayLeave()) show('admin'); };
 document.querySelector('#staff-logout').onclick = () => { if (mayLeave()) clearStaffSession(); };
 
 function showJoin() {
@@ -141,7 +136,7 @@ function showJoin() {
     const result = await api('join', '', { id: Number(select.value), name: name.value, password: staffPassword });
     judgeToken = result.token;
     localStorage.setItem('choir-judge', judgeToken);
-    await show('judge');
+    await show();
   }, label('考官編號', select), label('姓名', name), submit('開始評分')));
   card.classList.add('narrow');
   app.replaceChildren(heading('招生評分', '選擇考官編號並輸入姓名後開始評分。'), card);
@@ -248,7 +243,7 @@ function showReview(judge, person) {
     });
     dirty = false;
     notify('評分已儲存');
-    await show('judge');
+    await show();
   }, element('div', { className: 'scores' }, scores.map((field, i) => label(config.items[i], field))),
   total, element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
   label(config.notes[2], voice), ...comments.map((field, i) => label(config.notes[i + 3], field)),
@@ -279,12 +274,12 @@ function showReview(judge, person) {
 }
 
 async function enterStaff(password) {
-  access = await api('staff-access', '', { password });
-  staffPassword = password;
-  adminKey = access.admin ? password : '';
-  sessionStorage.setItem('choir-staff-password', password);
-  judgeTab.hidden = !access.judge;
-  adminTab.hidden = !access.admin;
+  const permissions = await api('staff-access', '', { password });
+  if (!permissions[workspace]) throw new Error('此密碼不適用於這個入口。');
+  access = true;
+  if (workspace === 'judge') staffPassword = password;
+  else adminKey = password;
+  sessionStorage.setItem(passwordStorageKey, password);
   staffNav.hidden = false;
   await show();
 }
@@ -292,9 +287,10 @@ async function enterStaff(password) {
 function showStaffLogin() {
   staffNav.hidden = true;
   const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
-  const card = panel(formWith(() => enterStaff(password.value), label('工作人員密碼', password), submit('登入')));
+  const title = workspace === 'judge' ? '考官' : '工作人員';
+  const card = panel(formWith(() => enterStaff(password.value), label(title + '密碼', password), submit('登入')));
   card.classList.add('narrow');
-  app.replaceChildren(element('h1', {}, '工作人員登入'), card);
+  app.replaceChildren(element('h1', {}, title + '登入'), card);
 }
 
 function dataTable(headers, rows, wrapColumns = []) {
@@ -368,7 +364,7 @@ function judgeSlotControls(judgeCount) {
       if (count.valueAsNumber < judgeCount &&
           !confirm('要減少考官名額嗎？')) return;
       await api('judge-slots', adminKey, { count: count.valueAsNumber });
-      if (tab === 'admin') await show('admin');
+      if (workspace === 'admin') await show();
       notify('考官名額已更新');
     }, label('考官人數（1–99）', count), submit('儲存考官名額')));
 }
@@ -405,7 +401,7 @@ function resultsUnlockPanel() {
       const { token } = await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
       resultsToken = token;
       sessionStorage.setItem('choir-results-token', token);
-      await show('admin');
+      await show();
     }, element('label', { className: 'confirmation' }, finished, '我確認本場測試已結束'),
     label('評分總表密碼', password), submit('解鎖評分總表')));
 }
@@ -517,7 +513,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     formWith(async () => {
       if (file.files[0].size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
       const { count } = await api('import', adminKey, { csv: await file.files[0].text() });
-      await show('admin');
+      await show();
       notify('已匯入 ' + count + ' 位應試者');
     }, label('CSV 檔案', file), submit('匯入名單')));
 
@@ -528,7 +524,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
       element('span', {}, number(judge.id) + ' · ' + judge.name),
       judge.released ? element('small', {}, '可重新登記') : button('釋放裝置', async () => {
         if (!confirm('要釋放 ' + judge.name + ' 的裝置嗎？')) return;
-        try { await api('release', adminKey, { id: judge.id }); await show('admin'); }
+        try { await api('release', adminKey, { id: judge.id }); await show(); }
         catch (error) { notify(error.message); }
       }, 'right'))));
 
@@ -557,6 +553,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     ...sections);
 }
 
-const savedStaffPassword = sessionStorage.getItem('choir-staff-password');
+sessionStorage.removeItem('choir-staff-password');
+const savedStaffPassword = sessionStorage.getItem(passwordStorageKey);
 if (savedStaffPassword) enterStaff(savedStaffPassword).catch(clearStaffSession);
 else showStaffLogin();
