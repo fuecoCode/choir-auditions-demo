@@ -5,6 +5,7 @@ import csv
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -148,7 +149,7 @@ def store_roster(db, source):
             photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=? '
                                       'UNION ALL SELECT 1 FROM applicant_submitted_photos WHERE applicant=?',
                                       (number, number)).fetchone()
-            if previous and previous[0] != name and (scored or photographed):
+            if previous and previous['name'] != name and (scored or photographed):
                 raise ValueError(f'編號 {number} 已有評分或照片，匯入資料的姓名與原資料不同。')
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
@@ -160,6 +161,66 @@ def connect(path):
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
     return db
+
+
+class PostgresConnection:
+    def __init__(self, url):
+        import psycopg
+        from psycopg.rows import dict_row
+
+        try:
+            self.connection = psycopg.connect(
+                url, autocommit=True, row_factory=dict_row, connect_timeout=5, sslmode='require',
+            )
+        except psycopg.Error as exc:
+            raise sqlite3.OperationalError() from exc
+        try:
+            self.execute('SET search_path TO choir_auditions')
+            self.execute("SET TIME ZONE 'UTC'")
+        except sqlite3.Error:
+            self.close()
+            raise
+
+    def execute(self, query, params=None):
+        import psycopg
+
+        if query == 'BEGIN IMMEDIATE':
+            # The write context already holds the same lock for all writers.
+            return
+        if query == 'BEGIN':
+            query = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'
+        query = query.replace('updated=CURRENT_TIMESTAMP',
+                              "updated=to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')")
+        if params is not None:
+            query = query.replace('%', '%%').replace('?', '%s')
+        try:
+            return self.connection.execute(query, params)
+        except psycopg.IntegrityError as exc:
+            raise sqlite3.IntegrityError() from exc
+        except psycopg.Error as exc:
+            raise sqlite3.OperationalError() from exc
+
+    def __enter__(self):
+        self.execute('BEGIN ISOLATION LEVEL READ COMMITTED')
+        # Preserve SQLite's single-writer ordering across Render instances.
+        try:
+            self.execute('SELECT pg_advisory_xact_lock(1347519817, 1)')
+        except sqlite3.Error:
+            self.execute('ROLLBACK')
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.execute('COMMIT' if exc_type is None else 'ROLLBACK')
+
+    def close(self):
+        self.connection.close()
+
+    def executescript(self, script):
+        self.execute(script.replace('BLOB', 'BYTEA').replace(
+            'TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP',
+            "TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')",
+        ))
 
 
 def initialize(db):
@@ -244,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = self.get_body() if self.command == 'POST' else {}
-            with closing(connect(self.server.db_path)) as db:
+            with closing(self.server.connect_db()) as db:
                 result = self.route(db, body)
             status = 200
         except RequestError as exc:
@@ -252,6 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, csv.Error) as exc:
             status, result = 400, {'error': str(exc)}
         except sqlite3.Error:
+            logging.error('資料庫操作失敗：%s', self.command)
             status, result = 500, {'error': '資料庫暫時無法完成操作，請重試。'}
         if isinstance(result, bytes):
             self.send_content(status, result, 'image/jpeg')
@@ -260,6 +322,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self, db, body):
         route = self.command, self.path
+        if route == ('GET', '/healthz'):
+            db.execute('SELECT 1 FROM settings LIMIT 1').fetchone()
+            return {'ok': True}
         token = self.headers.get('Authorization', '').removeprefix('Bearer ')
         if route == ('GET', '/api/config'):
             db.execute('BEGIN')
@@ -401,7 +466,7 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('考官名額須為 1 至 99 位。')
         with db:
             db.execute('BEGIN IMMEDIATE')
-            used = db.execute('SELECT MAX(id) FROM judges').fetchone()[0]
+            used = db.execute('SELECT MAX(id) AS max_id FROM judges').fetchone()['max_id']
             if used is not None and used > count:
                 raise RequestError(f'{used} 號考官已登記，名額至少須保留到 {used} 位。', 409)
             db.execute('UPDATE settings SET judges=?', (count,))
@@ -558,12 +623,16 @@ def main():
     parser.add_argument('--db', type=Path)
     parser.add_argument('--applicant-fields', type=Path, help='應試者可查閱的問卷欄位標題 JSON 陣列')
     parser.add_argument('--demo', action='store_true')
+    parser.add_argument('--render', action='store_true', help='要求 PostgreSQL 與正式場次密碼')
     args = parser.parse_args()
+    database_url = os.environ.get('DATABASE_URL', '').strip() if not args.demo and not args.db else ''
+    if args.render and not database_url:
+        parser.error('Render 部署須設定 DATABASE_URL，並使用 PostgreSQL 正式模式。')
     if (args.judges is not None and not 1 <= args.judges <= 99) or not 2 <= args.score_max <= 100:
         parser.error('考官人數須為 1–99，單項滿分須為 2–100。')
     password_file = ROOT / 'data/passwords.json'
     try:
-        passwords = json.loads(password_file.read_text(encoding='utf-8'))
+        passwords = {} if args.render else json.loads(password_file.read_text(encoding='utf-8'))
         if not isinstance(passwords, dict) or any(
             key not in ('admin', 'judge', 'results') or not isinstance(value, str) or not value.strip()
             for key, value in passwords.items()
@@ -576,6 +645,9 @@ def main():
     admin_password = passwords.get('admin') or os.environ.get('CHOIR_ADMIN_KEY')
     judge_password = passwords.get('judge') or (None if args.demo else os.environ.get('CHOIR_JUDGE_PASSWORD'))
     results_password = passwords.get('results') or os.environ.get('CHOIR_RESULTS_PASSWORD')
+    if args.render and not all(value and value.strip() for value in
+                               (admin_password, judge_password, results_password)):
+        parser.error('Render 部署須設定 CHOIR_ADMIN_KEY、CHOIR_JUDGE_PASSWORD 與 CHOIR_RESULTS_PASSWORD。')
     if results_password and results_password in (admin_password, judge_password, 'demo' if args.demo else None):
         parser.error('評分總表密碼須與管理密碼及考官密碼不同。')
     applicant_fields = []
@@ -595,24 +667,44 @@ def main():
             if args.demo or not label.startswith(('時間戳記', '電子郵件地址', '聯絡電話', '居住地區',
                                                    '可辨識的個人臉照', '在報名前', '本團成員包含'))
         ]
-    args.db = args.db or ROOT / ('data/demo-2027.sqlite3' if args.demo else 'data/auditions.sqlite3')
-    args.db.parent.mkdir(parents=True, exist_ok=True)
-    with closing(connect(args.db)) as db:
-        initialize(db)
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            db.execute("UPDATE judges SET token='released:' || lower(hex(randomblob(32))) "
-                       "WHERE token NOT LIKE 'staff:%' AND token NOT LIKE 'released:%'")
-            db.execute('CREATE TABLE IF NOT EXISTS settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
-            config = db.execute('SELECT score_max FROM settings').fetchone()
-            if config and config['score_max'] != args.score_max:
-                parser.error('此資料庫已固定評分尺度。請使用原設定或另開資料庫。')
-            if not config:
-                db.execute('INSERT INTO settings VALUES (?, ?)', (args.score_max, args.judges or (3 if args.demo else 0)))
-        if not config and args.demo:
-            store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
+    if database_url:
+        try:
+            import psycopg
+        except ImportError:
+            parser.error('使用 PostgreSQL 前請執行 pip install -r requirements.txt。')
+    else:
+        args.db = args.db or ROOT / ('data/demo-2027.sqlite3' if args.demo else 'data/auditions.sqlite3')
+        args.db.parent.mkdir(parents=True, exist_ok=True)
+
+    def connect_db():
+        return PostgresConnection(database_url) if database_url else connect(args.db)
+
+    try:
+        with closing(connect_db()) as db:
+            if not database_url:
+                initialize(db)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if database_url:
+                    db.execute('CREATE SCHEMA IF NOT EXISTS choir_auditions')
+                    initialize(db)
+                for judge in db.execute("SELECT id FROM judges "
+                                        "WHERE token NOT LIKE 'staff:%' AND token NOT LIKE 'released:%'"):
+                    db.execute('UPDATE judges SET token=? WHERE id=?',
+                               ('released:' + secrets.token_urlsafe(32), judge['id']))
+                db.execute('CREATE TABLE IF NOT EXISTS settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
+                config = db.execute('SELECT score_max FROM settings').fetchone()
+                if config and config['score_max'] != args.score_max:
+                    parser.error('此資料庫已固定評分尺度。請使用原設定或另開資料庫。')
+                if not config:
+                    db.execute('INSERT INTO settings VALUES (?, ?)',
+                               (args.score_max, args.judges or (3 if args.demo else 0)))
+            if not config and args.demo:
+                store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
+    except sqlite3.Error:
+        parser.error('無法連線或初始化資料庫，請確認資料庫連線設定、連線權限及服務狀態。')
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
-        server.db_path, server.score_max = args.db, args.score_max
+        server.connect_db, server.score_max = connect_db, args.score_max
         server.demo = args.demo
         server.applicant_fields = frozenset(applicant_fields)
         server.applicant_limit = LoginAttemptLimit()

@@ -25,6 +25,19 @@ python3 server.py --host 0.0.0.0 --score-max 10
 
 Google 表單可能收集聯絡資料與敏感問答。區域網路模式只適用於受信任的現場網路。若需對外提供服務，請先由場地或團隊設定網路存取限制與 HTTPS。
 
+## Render 免費部署與 Supabase
+
+Render 執行 Python 網站和 API，Supabase PostgreSQL 保存名單、評分、Golden 選擇、叫號和照片。本機未設定 `DATABASE_URL` 時預設使用 SQLite，`--demo` 或明確指定 `--db` 時也會使用 SQLite。
+
+1. 建立 Supabase 專案。在 **Connect → Session pooler** 複製使用埠號 5432 的連線字串，填入資料庫密碼。密碼中的 URL 保留字元需做百分比編碼。連線字串只存放在 Render 的環境變數。 [Supabase 連線說明](https://supabase.com/docs/guides/database/connecting-to-postgres)
+2. 將這個版本推到 Git 遠端，在 Render 選 **New → Blueprint** 並連結該儲存庫與分支。根目錄的 `render.yaml` 會建立免費 Python Web Service。建立時輸入 `DATABASE_URL`、`CHOIR_ADMIN_KEY`、`CHOIR_JUDGE_PASSWORD` 和 `CHOIR_RESULTS_PASSWORD`，三種密碼建議各自設定，評分總表密碼必須與另外兩種不同。
+3. 若已經有 Render Web Service，可在該服務的 **Environment** 設定上列四個變數，然後依 `render.yaml` 套用 Build Command、Start Command、Python 版本與健康檢查路徑。
+4. 第一次啟動會在 PostgreSQL 的 `choir_auditions` schema 建表。請將此 schema 保持在 Supabase Data API 的暴露清單之外。部署後開啟 `/healthz`，應回傳 `{"ok": true}`。用假資料測試問卷匯入、考官評分、照片和叫號，再重新部署確認資料仍在。Blueprint 預設手動部署，可在 Render 用 **Manual Deploy** 更新。
+
+既有 SQLite 場次需要另外搬移。首次啟動 Supabase 時會建立空場次。只需沿用名單時可重新匯入原始 CSV；若要沿用評分、照片等完整紀錄，部署前先保留 SQLite 備份，再安排資料遷移。
+
+照片目前存在 PostgreSQL，會占用 Supabase 免費方案的 500 MB 資料庫額度。Supabase 免費專案閒置一週可能暫停，Render 免費服務閒置 15 分鐘會休眠。活動前先確認 Supabase 專案已啟用，並用實際考官裝置試存資料。服務重啟後，應試者登入及評分總表解鎖需要重做。 [Supabase 免費方案](https://supabase.com/pricing) · [Render 免費方案](https://render.com/docs/free)
+
 ## 匯入 Google 表單回覆
 
 待正式問卷確認後再串接 Google 表單。以下為既有的手動 CSV 匯入方式。
