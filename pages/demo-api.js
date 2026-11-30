@@ -26,7 +26,7 @@ async function demoFetch(url, options = {}) {
   const summarize = person => {
     const reviews = judges.flatMap(judge => {
       const review = state.reviews[person.id + ':' + judge.id];
-      return review ? [{ judge: judge.id, ...review }] : [];
+      return review ? [{ judge: judge.id, ...review, golden: state.goldenChoices?.[judge.id] === person.id }] : [];
     });
     const means = reviews.length ? seed.items.map((_, i) =>
       reviews.reduce((sum, review) => sum + review.scores[i], 0) / reviews.length) : null;
@@ -106,10 +106,17 @@ async function demoFetch(url, options = {}) {
   }
   const judge = judges.find(person => token === 'staff-judge-' + person.id);
   if (!judge || !state.judges[judge.id]) return error('請先登記考官。', 401);
-  if (route === 'roster') return reply({ judge, applicants: seed.applicants.map(person => ({
+  if (route === 'roster') return reply({ judge: { ...judge, goldenApplicant: state.goldenChoices?.[judge.id] ?? null },
+    applicants: seed.applicants.map(person => ({
     ...person, review: state.reviews[person.id + ':' + judge.id] || null,
   })) });
   if (route === 'review') {
+    if (payload.golden) {
+      state.goldenChoices ??= {};
+      const existing = state.goldenChoices[judge.id];
+      if (existing != null && existing !== payload.applicant) return error('你已使用這場的 Golden 機會。', 409);
+      state.goldenChoices[judge.id] = payload.applicant;
+    }
     state.reviews[payload.applicant + ':' + judge.id] = {
       scores: payload.scores, notes: payload.notes, updated: new Date().toISOString().slice(0, 19).replace('T', ' '),
     };

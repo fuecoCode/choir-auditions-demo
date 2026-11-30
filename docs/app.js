@@ -150,7 +150,8 @@ function showRoster({ judge, applicants }) {
     list.replaceChildren(...matches.map(person => {
       const item = button('', () => showReview(judge, person), 'person');
       item.append(element('span', {}, number(person.id)), element('span', {}, person.name),
-        element('span', { className: 'status' }, person.review ? '已評分' : '待評分'));
+        element('span', { className: 'status' }, judge.goldenApplicant === person.id ? '★ Golden' :
+          person.review ? '已評分' : '待評分'));
       return item;
     }));
     if (!matches.length) list.append(element('p', { className: 'muted' }, applicants.length ? '沒有符合條件的應試者。' : '等待管理端匯入問卷資料。'));
@@ -216,18 +217,32 @@ function showReview(judge, person) {
     return select;
   });
   const total = element('output', { className: 'summary' });
+  let goldenSelected = false;
+  const golden = button('★ Golden｜特別想要', () => {
+    goldenSelected = !goldenSelected;
+    golden.setAttribute('aria-pressed', String(goldenSelected));
+    dirty = true;
+  }, 'golden-button');
+  golden.disabled = judge.goldenApplicant != null;
+  golden.setAttribute('aria-pressed', String(judge.goldenApplicant === person.id));
+  const goldenNote = judge.goldenApplicant === person.id ? '已將本場唯一一次 Golden 給這位應試者。' :
+    judge.goldenApplicant != null ? '本場 Golden 已用於 ' + number(judge.goldenApplicant) + ' 號。' :
+    '每位考官限一次，儲存確認後無法更改。';
   const save = submit(person.review ? '更新評分' : '儲存評分');
   const form = formWith(async () => {
+    if (goldenSelected && !confirm('確定將唯一一次 Golden 給 ' + number(person.id) + ' 號 ' + person.name + '？')) return;
     await api('review', judgeToken, {
       applicant: person.id, scores: scores.map(select => Number(select.value)),
       notes: [...pitches.map(pitch => pitch.value()), voice.value, ...comments.map(input => input.value.trim())],
+      golden: goldenSelected,
     });
     dirty = false;
     notify('評分已儲存');
     await show('judge');
   }, element('div', { className: 'scores' }, scores.map((field, i) => label(config.items[i], field))),
   total, element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
-  label(config.notes[2], voice), ...comments.map((field, i) => label(config.notes[i + 3], field)), save);
+  label(config.notes[2], voice), ...comments.map((field, i) => label(config.notes[i + 3], field)),
+  element('div', { className: 'stack' }, golden, element('small', {}, goldenNote)), save);
   function updateTotal() {
     const ready = scores.every(field => field.validity.valid);
     total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +
@@ -383,7 +398,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
   const filter = element('select', {}, option('all', '全部'), option('complete', '已評齊'), option('incomplete', '尚未評齊'));
   const region = element('div');
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
-  const headers = ['名次', '編號', '稱呼', ...config.items, '綜合分數', '已評考官'];
+  const headers = ['名次', '編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官'];
   let exportRows = [];
   function renderTable() {
     const key = order.value;
@@ -407,7 +422,8 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
       if (filter.value === 'complete' && !complete || filter.value === 'incomplete' && complete) continue;
       exportRows.push([place, number(person.id), person.name,
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
-        person.total?.toFixed(2) ?? '—', person.reviews.length + ' / ' + judgeCount]);
+        person.total?.toFixed(2) ?? '—', person.reviews.filter(review => review.golden).length,
+        person.reviews.length + ' / ' + judgeCount]);
     }
     region.replaceChildren(exportRows.length ? dataTable(headers, exportRows) : element('p', {}, '沒有符合條件的評分資料。'));
   }
@@ -426,10 +442,10 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     }, label('CSV 檔案', file), submit('匯入名單')));
 
   const judgeName = id => judges.find(judge => judge.id === id)?.name ?? '';
-  const detailHeaders = ['編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', ...config.notes, '更新時間（UTC）'];
+  const detailHeaders = ['編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes, '更新時間（UTC）'];
   const detailRows = applicants.flatMap(person => person.reviews.map(review => [
     number(person.id), person.name, number(review.judge), judgeName(review.judge), ...review.scores,
-    review.scores.reduce((sum, score) => sum + score, 0), ...review.notes, review.updated,
+    review.scores.reduce((sum, score) => sum + score, 0), review.golden ? '是' : '', ...review.notes, review.updated,
   ]));
   const detail = element('details', {}, element('summary', {}, '考官評分明細'),
     detailRows.length ? dataTable(detailHeaders, detailRows) : element('p', {}, '尚未收到考官評分。'));

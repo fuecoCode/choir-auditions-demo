@@ -115,3 +115,6 @@ main > nav + #app { margin-top: 1.25rem; }
 .admin-nav button { border-color: var(--line); }
 .confirmation { display: flex; align-items: center; gap: .55rem; }
 .confirmation input { width: 1.15rem; min-height: 1.15rem; accent-color: var(--green); }
+.golden-button { color: #704800; background: #fff5d7; border-color: #d8ad56; }
+.golden-button[aria-pressed="true"] { color: #fff; background: #815200; border-color: #815200; opacity: 1; }
+.golden-button:disabled { cursor: default; }

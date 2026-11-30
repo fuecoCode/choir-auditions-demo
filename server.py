@@ -182,6 +182,10 @@ def initialize(db):
         scores TEXT NOT NULL, notes TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY(applicant, judge)
     );
+    CREATE TABLE IF NOT EXISTS golden_choices(
+        judge INTEGER PRIMARY KEY, applicant INTEGER NOT NULL,
+        FOREIGN KEY(applicant, judge) REFERENCES reviews(applicant, judge)
+    );
     """)
 
 
@@ -352,13 +356,16 @@ class Handler(BaseHTTPRequestHandler):
         if photo_path:
             return self.photo(db, int(photo_path[1]), token, body)
         if route == ('GET', '/api/roster'):
+            db.execute('BEGIN')
             roster = [dict(row) for row in db.execute('SELECT * FROM applicants ORDER BY id')]
             reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
                        for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
             for applicant in roster:
                 applicant['answers'] = json.loads(applicant['answers'])
                 applicant['review'] = reviews.get(applicant['id'])
-            return {'judge': dict(judge), 'applicants': roster}
+            golden = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
+            return {'judge': {**dict(judge), 'goldenApplicant': golden['applicant'] if golden else None},
+                    'applicants': roster}
         applicant, scores, notes = (body.get(key) for key in ('applicant', 'scores', 'notes'))
         if type(applicant) is not int or not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
             raise RequestError('找不到應試者。', 404)
@@ -370,6 +377,9 @@ class Handler(BaseHTTPRequestHandler):
             not isinstance(note, str) or len(note) > 1000 for note in notes
         ):
             raise RequestError('每個評語欄位最多 1000 字。')
+        golden = body.get('golden', False)
+        if type(golden) is not bool:
+            raise RequestError('Golden 選項格式有誤。')
         with db:
             cursor = db.execute('INSERT INTO reviews(applicant, judge, scores, notes) '
                        'SELECT ?, id, ?, ? FROM judges WHERE token=? '
@@ -378,6 +388,12 @@ class Handler(BaseHTTPRequestHandler):
                        (applicant, json.dumps(scores), json.dumps(notes, ensure_ascii=False), token))
             if not cursor.rowcount:
                 raise RequestError('考官裝置已變更，請重新進入。', 401)
+            if golden:
+                db.execute('INSERT INTO golden_choices(judge, applicant) VALUES (?, ?) ON CONFLICT(judge) DO NOTHING',
+                           (judge['id'], applicant))
+                selected = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
+                if selected['applicant'] != applicant:
+                    raise RequestError('你已使用這場的 Golden 機會。請更新名單後再儲存評分。', 409)
         return {'ok': True}
 
     def update_judge_slots(self, db, count):
@@ -514,8 +530,12 @@ class Handler(BaseHTTPRequestHandler):
         if not unlocked:
             return {**result, 'applicants': [dict(row) for row in db.execute('SELECT id, name FROM applicants ORDER BY id')]}
         reviews = {}
-        for row in db.execute('SELECT applicant, judge, scores, notes, updated FROM reviews ORDER BY judge'):
+        for row in db.execute(
+            'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '
+            'LEFT JOIN golden_choices g ON g.judge=r.judge AND g.applicant=r.applicant ORDER BY r.judge'
+        ):
             review = dict(row)
+            review['golden'] = bool(review['golden'])
             review['scores'] = json.loads(review['scores'])
             review['notes'] = json.loads(review['notes'])
             reviews.setdefault(row['applicant'], []).append(review)
