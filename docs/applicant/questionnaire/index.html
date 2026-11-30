@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <base href="../../">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>我的問卷回覆 · G 大調合唱團</title>
+  <link rel="stylesheet" href="style.css?v=f1683e64c025">
+  <script src="demo-api.js?v=268d31e4a518" defer></script>
+  <script src="applicant.js?v=845b8fa123c0" defer></script>
+</head>
+<body>
+  <header><div class="bar">
+    <a class="brand" href="applicant/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
+    <nav class="site-nav" aria-label="面試者導覽">
+      <a href="applicant/questionnaire/" aria-current="page">我的問卷</a>
+      <a href="applicant/queue/">現場叫號</a>
+    </nav>
+  </div></header>
+  <div class="bar muted">公開展示 · 僅限假資料</div>
+  <main class="queue-page">
+    <h1>我的問卷回覆</h1>
+    <p id="applicant-status" role="status">載入中…</p>
+    <section id="applicant-details" class="panel" hidden>
+      <h2 id="applicant-name"></h2>
+      <dl id="applicant-answers"></dl>
+      <div class="row">
+        <a class="action-link" href="applicant/queue/">前往現場叫號</a>
+        <button id="applicant-close" type="button">登出</button>
+      </div>
+    </section>
+    <a id="applicant-login-link" href="applicant/" hidden>返回面試者首頁</a>
+  </main>
+</body>
+</html>

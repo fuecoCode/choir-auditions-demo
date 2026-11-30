@@ -65,11 +65,11 @@ document.querySelector('#number-form').onsubmit = event => {
 };
 
 async function useApplicantSession() {
-  const questionnaire = document.querySelector('#queue-questionnaire-link').href;
+  const login = document.querySelector('#queue-login-link').href;
   try {
     const token = sessionStorage.getItem('choir-applicant-session');
     if (!token) {
-      location.replace(questionnaire);
+      location.replace(login);
       return false;
     }
     const response = await demoFetch('/api/applicant-session', {
@@ -77,7 +77,7 @@ async function useApplicantSession() {
     });
     if (response.status === 401) {
       sessionStorage.removeItem('choir-applicant-session');
-      location.replace(questionnaire);
+      location.replace(login);
       return false;
     }
     if (!response.ok) throw new Error();

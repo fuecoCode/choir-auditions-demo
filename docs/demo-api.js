@@ -38,14 +38,17 @@ async function demoFetch(url, options = {}) {
   }
   if (route === 'queue' && !payload) return reply(state.queues);
   if (route === 'applicant' && payload) {
-    const id = typeof payload?.id === 'string' && /^[0-9]{1,9}$/.test(payload.id.trim()) ? Number(payload.id) : null;
     const matchName = value => value.trim().normalize('NFKC').toLowerCase();
-    const person = seed.applicants.find(applicant => applicant.id === id &&
-      typeof payload?.name === 'string' && matchName(applicant.name) === matchName(payload.name));
-    if (!person) return error('序號或姓名不符。請使用報名時填寫的姓名或暱稱。', 401);
+    const phone = value => String(value ?? '').normalize('NFKC').replace(/[\s()-]/g, '').replace(/^\+8860?/, '0');
+    const entered = phone(payload.phone);
+    const matches = seed.applicants.filter(applicant =>
+      typeof payload.name === 'string' && matchName(applicant.name) === matchName(payload.name) &&
+      /^[0-9]{10}$/.test(entered) && phone(applicant.answers.find(([label]) => label === '聯絡電話')?.[1]) === entered);
+    if (matches.length !== 1) return error('姓名或手機號碼不符。請使用報名時填寫的資料。', 401);
+    const { id } = matches[0];
     const applicantToken = crypto.randomUUID();
     sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id }));
-    return reply({ id: person.id, name: person.name, answers: person.answers, token: applicantToken });
+    return reply({ id, token: applicantToken });
   }
   if (['applicant', 'applicant-session', 'applicant-logout'].includes(route)) {
     const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));

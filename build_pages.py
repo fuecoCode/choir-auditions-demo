@@ -33,11 +33,13 @@ adapter = (root / 'pages/demo-api.js').read_text(encoding='utf-8')
 (docs / 'demo-api.js').write_text(
     'window.choirDemo = ' + json.dumps(seed, ensure_ascii=False) + ';\n' + adapter, encoding='utf-8')
 
-for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'app.js', 'queue.js', 'applicant.js', 'style.css'):
+for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'applicant-questionnaire.html',
+                 'app.js', 'queue.js', 'applicant.js', 'style.css'):
     content = (public / filename).read_text(encoding='utf-8')
     if filename.endswith('.html'):
         for path, target in {'/': 'index.html', '/staff': 'staff.html', '/queue': 'queue.html',
                              '/applicant/': 'applicant/', '/applicant/queue/': 'applicant/queue/',
+                             '/applicant/questionnaire/': 'applicant/questionnaire/',
                              '/style.css': 'style.css'}.items():
             content = content.replace(f'href="{path}"', f'href="{target}"')
         content = content.replace('  <script src="/', '  <script src="demo-api.js" defer></script>\n  <script src="')
@@ -47,18 +49,24 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
         content = content.replace('</header>', f'</header>\n  <div class="bar muted">{demo_note}</div>')
     if filename == 'applicant.html':
         example = applicants[0]
-        content = content.replace('<h2>我的問卷回覆</h2>',
-                                  f'<h2>我的問卷回覆</h2>\n        <p>假資料範例 <strong>{example["id"]:02d} · {example["name"]}</strong></p>')
+        phone = dict(example['answers'])['聯絡電話']
+        content = content.replace('<h2>面試者登入</h2>',
+                                  f'<h2>面試者登入</h2>\n      <p>假資料範例 <strong>{example["name"]} · {phone}</strong></p>')
     if filename.endswith('.js'):
         content = content.replace("fetch('/api/", "demoFetch('/api/")
     if filename == 'app.js':
         content = content.replace("href: '/queue'", "href: 'queue.html'")
         content = content.replace("new URL('/queue', location.origin)", "new URL('queue.html', location.href)")
-    (docs / filename).write_text(content, encoding='utf-8')
+    destination = docs / filename
+    if filename == 'applicant-questionnaire.html':
+        destination = docs / 'applicant/questionnaire/index.html'
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        content = content.replace('<head>', '<head>\n  <base href="../../">', 1)
+    destination.write_text(content, encoding='utf-8')
 
 assets = {name: sha256((docs / name).read_bytes()).hexdigest()[:12]
           for name in ('demo-api.js', 'app.js', 'queue.js', 'applicant.js', 'style.css')}
-for page in ('index.html', 'staff.html', 'queue.html', 'applicant.html'):
+for page in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'applicant/questionnaire/index.html'):
     path = docs / page
     html = path.read_text(encoding='utf-8')
     for name, revision in assets.items():

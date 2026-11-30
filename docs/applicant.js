@@ -1,137 +1,133 @@
-const form = document.querySelector('#applicant-form');
-const numberInput = document.querySelector('#applicant-number');
-const nameInput = document.querySelector('#applicant-input-name');
-const status = document.querySelector('#applicant-status');
-const details = document.querySelector('#applicant-details');
-const heading = document.querySelector('#applicant-name');
-const answers = document.querySelector('#applicant-answers');
-const submit = form.querySelector('button[type="submit"]');
-const clear = document.querySelector('#applicant-clear');
 const storageKey = 'choir-applicant-inputs';
 const sessionKey = 'choir-applicant-session';
-let sessionToken = '';
+const status = document.querySelector('#applicant-status');
+const form = document.querySelector('#applicant-form');
 
-try {
-  const saved = JSON.parse(localStorage.getItem(storageKey));
-  if (typeof saved?.id === 'string') numberInput.value = saved.id;
-  if (typeof saved?.name === 'string') nameInput.value = saved.name;
-} catch {
-  // The form remains usable if the browser blocks storage.
+function currentToken() {
+  try { return sessionStorage.getItem(sessionKey) || ''; } catch { return ''; }
 }
 
-function rememberInputs() {
+function forgetSession() {
+  try { sessionStorage.removeItem(sessionKey); } catch {}
+}
+
+function initLogin() {
+  const nameInput = document.querySelector('#applicant-input-name');
+  const phoneInput = document.querySelector('#applicant-phone');
+  const submit = form.querySelector('button[type="submit"]');
+  const clear = document.querySelector('#applicant-clear');
+  const destination = document.querySelector('#applicant-questionnaire-link').href;
+
+  if (currentToken()) {
+    location.replace(destination);
+    return;
+  }
+
   try {
-    const { value: id } = numberInput;
-    const { value: name } = nameInput;
-    if (id || name) localStorage.setItem(storageKey, JSON.stringify({ id, name }));
-    else localStorage.removeItem(storageKey);
-  } catch {
-    // Storage is optional for submitting the form.
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (typeof saved?.name === 'string') nameInput.value = saved.name;
+    if (typeof saved?.phone === 'string') phoneInput.value = saved.phone;
+  } catch {}
+
+  function rememberInputs() {
+    try {
+      const name = nameInput.value;
+      const phone = phoneInput.value;
+      if (name || phone) localStorage.setItem(storageKey, JSON.stringify({ name, phone }));
+      else localStorage.removeItem(storageKey);
+    } catch {}
   }
+
+  form.addEventListener('input', rememberInputs);
+  clear.onclick = () => {
+    form.reset();
+    rememberInputs();
+    try { localStorage.removeItem('choir-queue-number'); } catch {}
+    status.textContent = '';
+    nameInput.focus();
+  };
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    rememberInputs();
+    status.textContent = '登入中…';
+    submit.disabled = clear.disabled = true;
+    try {
+      const response = await demoFetch('/api/applicant', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: nameInput.value, phone: phoneInput.value }), cache: 'no-store',
+      });
+      if (response.status === 401) {
+        status.textContent = '姓名或手機號碼不符。請使用報名時填寫的資料。';
+        return;
+      }
+      if (response.status === 429) {
+        status.textContent = '驗證次數過多，請稍等一分鐘再試。';
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const { id, token } = await response.json();
+      sessionStorage.setItem(sessionKey, token);
+      try { localStorage.setItem('choir-queue-number', String(id)); } catch {}
+      location.replace(destination);
+    } catch {
+      status.textContent = '暫時無法登入，請確認瀏覽器允許此網站儲存資料後再試。';
+    } finally {
+      submit.disabled = clear.disabled = false;
+    }
+  };
 }
 
-form.addEventListener('input', rememberInputs);
-clear.onclick = () => {
-  form.reset();
-  rememberInputs();
-  try { localStorage.removeItem('choir-queue-number'); } catch {}
-  status.textContent = '';
-  numberInput.focus();
-};
-
-function clearAnswers() {
-  details.hidden = true;
-  heading.textContent = '';
-  answers.replaceChildren();
-}
-
-function showAnswers(applicant) {
-  heading.textContent = String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
-  for (const [question, answer] of applicant.answers) {
-    const title = document.createElement('dt');
-    title.textContent = question;
-    const value = document.createElement('dd');
-    value.textContent = answer || '—';
-    answers.append(title, value);
+async function initQuestionnaire() {
+  const login = document.querySelector('#applicant-login-link').href;
+  const token = currentToken();
+  if (!token) {
+    location.replace(login);
+    return;
   }
-  form.hidden = true;
-  details.hidden = false;
-  status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
-}
-
-form.onsubmit = async event => {
-  event.preventDefault();
-  rememberInputs();
-  clearAnswers();
-  status.textContent = '載入中…';
-  submit.disabled = clear.disabled = true;
   try {
     const response = await demoFetch('/api/applicant', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: numberInput.value, name: nameInput.value }), cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
     });
     if (response.status === 401) {
-      status.textContent = '序號或姓名不符。請使用報名時填寫的姓名或暱稱。';
-      return;
-    }
-    if (response.status === 429) {
-      status.textContent = '驗證次數過多，請稍等一分鐘再試。';
+      forgetSession();
+      location.replace(login);
       return;
     }
     if (!response.ok) throw new Error();
     const applicant = await response.json();
-    sessionToken = applicant.token;
-    try { sessionStorage.setItem(sessionKey, sessionToken); } catch {}
-    try { localStorage.setItem('choir-queue-number', String(applicant.id)); } catch {}
-    showAnswers(applicant);
-  } catch {
-    status.textContent = '暫時無法載入問卷，請稍後再試。';
-  } finally {
-    submit.disabled = clear.disabled = false;
-  }
-};
-
-document.querySelector('#applicant-close').onclick = () => {
-  const token = sessionToken;
-  sessionToken = '';
-  try { sessionStorage.removeItem(sessionKey); } catch {}
-  clearAnswers();
-  status.textContent = '';
-  form.hidden = false;
-  numberInput.focus();
-  if (token) {
-    demoFetch('/api/applicant-logout', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: '{}', cache: 'no-store',
-    }).catch(() => {});
-  }
-};
-
-async function restoreSession() {
-  try { sessionToken = sessionStorage.getItem(sessionKey) || ''; } catch {}
-  if (!sessionToken) return;
-  submit.disabled = clear.disabled = true;
-  status.textContent = '正在恢復登入…';
-  try {
-    const response = await demoFetch('/api/applicant', {
-      headers: { Authorization: 'Bearer ' + sessionToken }, cache: 'no-store',
-    });
-    if (response.status === 401) {
-      sessionToken = '';
-      try { sessionStorage.removeItem(sessionKey); } catch {}
-      status.textContent = '登入已到期，請重新登入。';
-      return;
+    document.querySelector('#applicant-name').textContent =
+      String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
+    const answers = document.querySelector('#applicant-answers');
+    for (const [question, answer] of applicant.answers) {
+      const title = document.createElement('dt');
+      title.textContent = question;
+      const value = document.createElement('dd');
+      value.textContent = answer || '—';
+      answers.append(title, value);
     }
-    if (!response.ok) throw new Error();
-    showAnswers(await response.json());
+    document.querySelector('#applicant-details').hidden = false;
+    status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
+    document.querySelector('#applicant-close').onclick = async () => {
+      forgetSession();
+      document.querySelector('#applicant-details').hidden = true;
+      answers.replaceChildren();
+      status.textContent = '登出中…';
+      try {
+        await demoFetch('/api/applicant-logout', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: '{}', cache: 'no-store', keepalive: true,
+        });
+      } catch {}
+      location.replace(login);
+    };
   } catch {
-    status.textContent = '暫時無法恢復登入，可重新登入。';
-  } finally {
-    submit.disabled = clear.disabled = false;
+    status.textContent = '暫時無法載入問卷，請重新整理再試。';
   }
 }
 
-restoreSession();
+if (form) initLogin();
+else initQuestionnaire();
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload();
 });

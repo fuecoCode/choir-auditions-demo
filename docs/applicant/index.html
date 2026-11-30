@@ -8,53 +8,38 @@
   <meta name="referrer" content="no-referrer">
   <title>面試者首頁 · G 大調合唱團</title>
   <link rel="stylesheet" href="style.css?v=f1683e64c025">
-  <script src="demo-api.js?v=d5b2b7d63f25" defer></script>
-  <script src="applicant.js?v=a35287341c4f" defer></script>
+  <script src="demo-api.js?v=268d31e4a518" defer></script>
+  <script src="applicant.js?v=845b8fa123c0" defer></script>
 </head>
 <body>
   <header><div class="bar">
     <a class="brand" href="applicant/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
     <nav class="site-nav" aria-label="面試者導覽">
-      <a href="applicant/" aria-current="page">我的問卷</a>
-      <a href="applicant/queue/">現場叫號</a>
+      <a href="applicant/" aria-current="page">面試者首頁</a>
     </nav>
   </div></header>
   <div class="bar muted">公開展示 · 僅限假資料</div>
   <main class="queue-page">
     <h1>面試者首頁</h1>
-    <div class="home-grid">
-      <section class="panel applicant-card">
-        <h2>我的問卷回覆</h2>
-        <p>假資料範例 <strong>01 · 晨安</strong></p>
-        <form id="applicant-form" class="stack">
-          <label>受試序號
-            <input id="applicant-number" required maxlength="9" pattern="[0-9]{1,9}" inputmode="numeric" placeholder="例如 01">
-          </label>
-          <label>報名姓名或暱稱
-            <input id="applicant-input-name" required maxlength="200" autocomplete="name">
-          </label>
-          <div class="row">
-            <button class="primary" type="submit">登入並查看問卷</button>
-            <button id="applicant-clear" type="button">清除已記住的資料</button>
-          </div>
-          <small>此瀏覽器會記住序號和姓名。使用共用裝置時，可在查閱後清除。</small>
-        </form>
-        <p id="applicant-status" role="status"></p>
-        <section id="applicant-details" hidden>
-          <h3 id="applicant-name"></h3>
-          <dl id="applicant-answers"></dl>
-          <div class="row">
-            <a class="action-link" href="applicant/queue/">前往現場叫號</a>
-            <button id="applicant-close" type="button">登出</button>
-          </div>
-        </section>
-      </section>
-      <section class="panel home-card">
-        <h2>現場叫號</h2>
-        <p>查看面試與試唱的目前號碼及下一位。</p>
-        <div class="row"><a class="action-link" href="applicant/queue/">查看現場叫號</a></div>
-      </section>
-    </div>
+    <section class="panel applicant-card narrow">
+      <h2>面試者登入</h2>
+      <p>假資料範例 <strong>晨安 · 0000000001</strong></p>
+      <form id="applicant-form" class="stack">
+        <label>報名姓名或暱稱
+          <input id="applicant-input-name" required maxlength="200" autocomplete="name">
+        </label>
+        <label>報名手機號碼
+          <input id="applicant-phone" type="tel" required maxlength="40" autocomplete="tel">
+        </label>
+        <div class="row">
+          <button class="primary" type="submit">登入</button>
+          <button id="applicant-clear" type="button">清除已記住的資料</button>
+        </div>
+        <small>此瀏覽器會記住姓名與手機號碼。使用共用裝置時，可在登出後清除。</small>
+      </form>
+      <p id="applicant-status" role="status"></p>
+      <a id="applicant-questionnaire-link" href="applicant/questionnaire/" hidden>我的問卷</a>
+    </section>
   </main>
 </body>
 </html>

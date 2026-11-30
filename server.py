@@ -30,12 +30,27 @@ ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
           '/applicant/queue': ('queue.html', 'text/html'), '/applicant/queue/': ('queue.html', 'text/html'),
           '/applicant': ('applicant.html', 'text/html'), '/applicant/': ('applicant.html', 'text/html'),
+          '/applicant/questionnaire/': ('applicant-questionnaire.html', 'text/html'),
           '/applicant.js': ('applicant.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
 
 
 def normalize(label):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', label)).strip(':').lower()
+
+
+def normalize_phone(value):
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    phone = re.sub(r'[\s()-]', '', unicodedata.normalize('NFKC', value))
+    if phone.startswith('+886'):
+        phone = '0' + phone[4:].removeprefix('0')
+    return phone if re.fullmatch(r'[0-9]{10}', phone) else None
+
+
+def applicant_phone(answers):
+    return next((normalize_phone(value) for label, value in json.loads(answers)
+                 if normalize(label) in ('聯絡電話', '手機號碼', '手機')), None)
 
 
 def parse_roster(source, existing=()):
@@ -245,15 +260,15 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('POST', '/api/applicant'):
             if not self.server.applicant_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            return self.applicant_login(db, body.get('id'), body.get('name'))
+            return self.applicant_login(db, body.get('name'), body.get('phone'))
         if self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session'):
             with self.server.applicant_session_lock:
                 session = self.server.applicant_sessions.get(token)
             if session:
-                number, name, expires = session
+                number, name, phone, expires = session
                 if expires > time.monotonic():
                     record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (number,)).fetchone()
-                    if record and record['name'] == name:
+                    if record and record['name'] == name and applicant_phone(record['answers']) == phone:
                         if self.path == '/api/applicant-session':
                             return {'id': record['id']}
                         return self.applicant_answers(record)
@@ -361,23 +376,26 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('UPDATE settings SET judges=?', (count,))
         return {'count': count}
 
-    def applicant_login(self, db, number, name):
-        error = '序號或姓名不符。請使用報名時填寫的姓名或暱稱。'
-        if (not isinstance(number, str) or not re.fullmatch(r'[0-9]{1,9}', number.strip())
-                or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200):
+    def applicant_login(self, db, name, entered_phone):
+        error = '姓名或手機號碼不符。請使用報名時填寫的資料。'
+        phone = normalize_phone(entered_phone)
+        if not phone or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200:
             raise RequestError(error, 401)
-        record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (int(number),)).fetchone()
         match_name = lambda value: unicodedata.normalize('NFKC', value.strip()).casefold()
-        if record is None or match_name(record['name']) != match_name(name):
+        entered_name = match_name(name)
+        matches = [record for record in db.execute('SELECT id, name, answers FROM applicants')
+                   if match_name(record['name']) == entered_name and applicant_phone(record['answers']) == phone]
+        if len(matches) != 1:
             raise RequestError(error, 401)
+        record = matches[0]
         token = 'applicant:' + secrets.token_urlsafe(32)
         now = time.monotonic()
         with self.server.applicant_session_lock:
             sessions = self.server.applicant_sessions
-            for expired in [key for key, session in sessions.items() if session[2] <= now]:
+            for expired in [key for key, session in sessions.items() if session[3] <= now]:
                 del sessions[expired]
-            sessions[token] = (record['id'], record['name'], now + APPLICANT_SESSION_SECONDS)
-        return {**self.applicant_answers(record), 'token': token}
+            sessions[token] = (record['id'], record['name'], phone, now + APPLICANT_SESSION_SECONDS)
+        return {'id': record['id'], 'token': token}
 
     def applicant_answers(self, record):
         answers = [[label, value] for label, value in json.loads(record['answers'])
