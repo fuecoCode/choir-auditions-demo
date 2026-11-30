@@ -331,7 +331,7 @@ function showReview(judge, person) {
   }
   const highlights = element('dl');
   for (const [question, answer] of person.answers) {
-    if (/自選曲|合唱經驗|團練時間/.test(question) && answer) {
+    if (/自選曲|合唱(?:團相關)?經驗|團練時間|自我認知的聲部|視譜能力/.test(question) && answer) {
       highlights.append(element('dt', {}, question), element('dd', {}, answer));
     }
   }
@@ -540,7 +540,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
   const importer = element('details', {},
     element('summary', {}, '匯入 Google 表單回覆'),
-    element('p', { className: 'muted' }, '上傳回覆試算表匯出的 UTF-8 CSV，需包含「受試編號」及「稱呼（姓名/暱稱）」。同編號更新問卷資料。'),
+    element('p', { className: 'muted' }, '上傳回覆試算表匯出的 UTF-8 CSV，2027 報名表會依時間戳記與電子郵件配發或找回受試編號；也可匯入已有受試編號的名單。'),
     formWith(async () => {
       if (file.files[0].size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
       const { count } = await api('import', adminKey, { csv: await file.files[0].text() });

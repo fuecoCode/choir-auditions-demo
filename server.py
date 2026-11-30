@@ -37,28 +37,57 @@ def normalize(label):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', label)).strip(':').lower()
 
 
-def parse_roster(source):
+def parse_roster(source, existing=()):
     rows = csv.reader(io.StringIO(source.removeprefix('\ufeff'), newline=''), strict=True)
     headers = [value.strip() for value in next(rows, [])]
     keys = [normalize(value) for value in headers]
     if not headers or any(not key for key in keys) or len(set(keys)) != len(keys):
         raise ValueError('CSV 標題有空白欄位或重複名稱。')
     id_keys = {'受試編號', '編號', '報名編號'}
-    name_keys = {'稱呼(姓名/暱稱)', '稱呼', '姓名', '姓名(稱謂)', '姓名/暱稱', '暱稱'}
+    name_keys = {'稱呼(姓名/暱稱)', '稱呼', '姓名', '姓名(稱謂)', '姓名/暱稱', '暱稱',
+                 '請問怎麼稱呼?(本名或暱稱皆可)'}
     number = next((i for i, key in enumerate(keys) if key in id_keys), None)
     name = next((i for i, key in enumerate(keys) if key in name_keys), None)
-    if number is None or name is None:
-        raise ValueError('CSV 需要「受試編號」及「稱呼（姓名/暱稱）」欄位。')
+    if name is None:
+        raise ValueError('CSV 缺少姓名或稱呼欄位。')
+    response_numbers = {}
+    highest = 0
+    if number is None:
+        if '時間戳記' not in keys or '電子郵件地址' not in keys:
+            raise ValueError('CSV 需要「受試編號」，或「時間戳記」與「電子郵件地址」以自動配號。')
+        timestamp, email = keys.index('時間戳記'), keys.index('電子郵件地址')
+        for record in existing:
+            highest = max(highest, record['id'])
+            saved = {normalize(label): value for label, value in json.loads(record['answers'])}
+            source_key = (saved.get('時間戳記', ''), saved.get('電子郵件地址', '').casefold())
+            if all(source_key):
+                if source_key in response_numbers:
+                    raise ValueError('已有重複的時間戳記與電子郵件，請改用受試編號匯入。')
+                response_numbers[source_key] = record['id']
     applicants = {}
     for line, row in enumerate(rows, start=2):
         if not any(value.strip() for value in row):
             continue
         if len(row) != len(headers):
             raise ValueError(f'第 {line} 筆資料的欄位數與標題不符。')
-        applicant_id, display_name = row[number].strip(), row[name].strip()
-        if not re.fullmatch(r'[0-9]{1,9}', applicant_id) or not int(applicant_id) or not display_name:
-            raise ValueError(f'第 {line} 筆需要正整數編號及姓名。')
-        applicant_id = int(applicant_id)
+        display_name = row[name].strip()
+        if not display_name:
+            raise ValueError(f'第 {line} 筆缺少姓名。')
+        if number is not None:
+            entered = row[number].strip()
+            if not re.fullmatch(r'[0-9]{1,9}', entered) or not int(entered):
+                raise ValueError(f'第 {line} 筆需要正整數編號。')
+            applicant_id = int(entered)
+        else:
+            source_key = (row[timestamp].strip(), row[email].strip().casefold())
+            if not all(source_key):
+                raise ValueError(f'第 {line} 筆缺少時間戳記或電子郵件，無法自動配號。')
+            if source_key not in response_numbers:
+                highest += 1
+                if highest > 999_999_999:
+                    raise ValueError('已超出可配發的受試編號。')
+                response_numbers[source_key] = highest
+            applicant_id = response_numbers[source_key]
         if applicant_id in applicants:
             raise ValueError(f'受試編號 {applicant_id} 重複。')
         answers = [[header, value.strip()] for i, (header, value) in enumerate(zip(headers, row))
@@ -92,9 +121,9 @@ class LoginAttemptLimit:
 
 
 def store_roster(db, source):
-    roster = parse_roster(source)
     with db:
         db.execute('BEGIN IMMEDIATE')
+        roster = parse_roster(source, db.execute('SELECT id, answers FROM applicants'))
         for number, name, answers in roster:
             previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
             scored = db.execute('SELECT 1 FROM reviews WHERE applicant=? LIMIT 1', (number,)).fetchone()
@@ -448,7 +477,7 @@ def main():
     elif args.demo:
         first_demo = parse_roster((ROOT / 'demo.csv').read_text(encoding='utf-8'))[0]
         applicant_fields = [label for label, _ in json.loads(first_demo[2])]
-    args.db = args.db or ROOT / ('data/demo.sqlite3' if args.demo else 'data/auditions.sqlite3')
+    args.db = args.db or ROOT / ('data/demo-2027.sqlite3' if args.demo else 'data/auditions.sqlite3')
     args.db.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(args.db)) as db:
         initialize(db)
