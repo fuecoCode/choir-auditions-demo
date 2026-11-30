@@ -359,6 +359,16 @@ class Handler(BaseHTTPRequestHandler):
                     'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo}
         if route == ('GET', '/api/queue'):
             return queue_status(db)
+        if route == ('POST', '/api/staff-access'):
+            if not self.server.staff_limit.allow(self.client_address[0]):
+                raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
+            password = body.get('password')
+            supplied = password.encode() if isinstance(password, str) else b''
+            admin = hmac.compare_digest(supplied, self.server.admin_key.encode())
+            judge = hmac.compare_digest(supplied, self.server.judge_password.encode())
+            if not (admin or judge):
+                raise RequestError('工作人員密碼有誤。', 401)
+            return {'admin': admin, 'judge': judge}
         if route == ('POST', '/api/applicant'):
             if not self.server.applicant_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)

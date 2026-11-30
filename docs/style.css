@@ -105,9 +105,11 @@ th { background: #eaf1eb; }
 .action-link.primary { color: white; background: var(--green); border-color: var(--green); }
 .home { max-width: 62rem; }
 .home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.home-grid > .action-link { justify-content: center; min-height: 4rem; }
 .home-card { margin: 0; display: flex; flex-direction: column; }
 .home-card .row { margin-top: auto; }
 main > nav + #app { margin-top: 1.25rem; }
+#staff-nav[hidden] { display: none; }
 @media (max-width: 620px) { .home-grid { grid-template-columns: 1fr; } .site-nav a { padding-inline: .5rem; } }
 
 .applicant-card { margin: 0; min-width: 0; }

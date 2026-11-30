@@ -35,6 +35,10 @@ async function demoFetch(url, options = {}) {
   };
 
   if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true });
+  if (route === 'staff-access') {
+    return payload?.password === 'demo'
+      ? reply({ admin: true, judge: true }) : error('工作人員密碼有誤。', 401);
+  }
   if (route === 'join' && slots.some(slot => slot.id === payload?.id) && payload.name?.trim()) {
     if (payload.password !== 'demo') return error('面試官密碼有誤。', 401);
     state.judges[payload.id] = payload.name.trim();

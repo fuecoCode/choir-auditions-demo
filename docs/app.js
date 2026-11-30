@@ -1,9 +1,12 @@
 const app = document.querySelector('#app');
 const judgeTab = document.querySelector('#judge-tab');
 const adminTab = document.querySelector('#admin-tab');
+const staffNav = document.querySelector('#staff-nav');
+let access;
+let staffPassword = '';
 let config;
 let judgeToken = localStorage.getItem('choir-judge') || '';
-let adminKey = sessionStorage.getItem('choir-admin') || '';
+let adminKey = '';
 let resultsToken = sessionStorage.getItem('choir-results-token') || '';
 let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
 let tab = 'judge';
@@ -78,7 +81,8 @@ window.addEventListener('beforeunload', event => {
 
 async function show(next = tab) {
   const request = ++viewRequest;
-  tab = next;
+  if (!access) return showStaffLogin();
+  tab = access[next] ? next : access.judge ? 'judge' : 'admin';
   dirty = false;
   app.replaceChildren(element('p', {}, '載入中…'));
   judgeTab.setAttribute('aria-current', tab === 'judge' ? 'page' : 'false');
@@ -88,7 +92,6 @@ async function show(next = tab) {
     if (request !== viewRequest) return;
     config = settings;
     if (tab === 'admin') {
-      if (!adminKey) return showAdminLogin();
       const result = await api('results', adminKey);
       if (request === viewRequest) showResults(result);
     } else {
@@ -99,7 +102,7 @@ async function show(next = tab) {
   } catch (error) {
     if (request !== viewRequest) return;
     if (error.status === 401) {
-      if (tab === 'admin') clearAdminSession();
+      if (tab === 'admin') return clearStaffSession();
       else { judgeToken = ''; localStorage.removeItem('choir-judge'); }
       return show();
     }
@@ -107,15 +110,23 @@ async function show(next = tab) {
   }
 }
 
-function clearAdminSession() {
+function clearStaffSession() {
+  ++viewRequest;
+  dirty = false;
+  access = null;
+  staffPassword = '';
+  staffNav.hidden = true;
   adminKey = '';
   resultsToken = '';
+  sessionStorage.removeItem('choir-staff-password');
   sessionStorage.removeItem('choir-admin');
   sessionStorage.removeItem('choir-results-token');
+  showStaffLogin();
 }
 
 judgeTab.onclick = () => { if (mayLeave()) show('judge'); };
 adminTab.onclick = () => { if (mayLeave()) show('admin'); };
+document.querySelector('#staff-logout').onclick = () => { if (mayLeave()) clearStaffSession(); };
 
 function showJoin() {
   if (config.slots.length === 0) {
@@ -126,15 +137,14 @@ function showJoin() {
     option('', '請選擇考官編號'),
     config.slots.map(slot => option(slot.id, number(slot.id) + ' 號考官' + (slot.taken ? '（使用中）' : ''), slot.taken)));
   const name = element('input', { required: true, maxLength: 40, autocomplete: 'name', placeholder: '請輸入姓名' });
-  const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
   const card = panel(element('h2', { textContent: '面試官報到' }), formWith(async () => {
-    const result = await api('join', '', { id: Number(select.value), name: name.value, password: password.value });
+    const result = await api('join', '', { id: Number(select.value), name: name.value, password: staffPassword });
     judgeToken = result.token;
     localStorage.setItem('choir-judge', judgeToken);
     await show('judge');
-  }, label('考官編號', select), label('姓名', name), label('面試官密碼', password), submit('開始評分')));
+  }, label('考官編號', select), label('姓名', name), submit('開始評分')));
   card.classList.add('narrow');
-  app.replaceChildren(heading('招生評分', '確認考官編號，輸入姓名與面試官密碼後開始評分。'), card);
+  app.replaceChildren(heading('招生評分', '選擇考官編號並輸入姓名後開始評分。'), card);
 }
 
 function showRoster({ judge, applicants }) {
@@ -268,16 +278,23 @@ function showReview(judge, person) {
       panel(element('h2', {}, '考官評分'), element('p', { className: 'muted' }, '音域測試、自選曲、視譜、節奏感。每項 1–' + config.max + ' 分。'), form)));
 }
 
-function showAdminLogin() {
-  const password = element('input', { required: true, type: 'password', autocomplete: 'current-password' });
-  const card = panel(formWith(async () => {
-    const result = await api('results', password.value);
-    adminKey = password.value;
-    sessionStorage.setItem('choir-admin', adminKey);
-    showResults(result);
-  }, label('管理密碼', password), submit('進入招生管理')));
+async function enterStaff(password) {
+  access = await api('staff-access', '', { password });
+  staffPassword = password;
+  adminKey = access.admin ? password : '';
+  sessionStorage.setItem('choir-staff-password', password);
+  judgeTab.hidden = !access.judge;
+  adminTab.hidden = !access.admin;
+  staffNav.hidden = false;
+  await show();
+}
+
+function showStaffLogin() {
+  staffNav.hidden = true;
+  const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const card = panel(formWith(() => enterStaff(password.value), label('工作人員密碼', password), submit('登入')));
   card.classList.add('narrow');
-  app.replaceChildren(heading('招生管理', '匯入應試名單、查看評分進度與下載總表。'), card);
+  app.replaceChildren(element('h1', {}, '工作人員登入'), card);
 }
 
 function dataTable(headers, rows, wrapColumns = []) {
@@ -536,8 +553,10 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
   app.replaceChildren(heading('招生管理', resultsUnlocked
     ? '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者' : '共 ' + applicants.length + ' 位應試者'),
     element('div', { className: 'row' }, button('重新整理', () => show()),
-      button('退出管理', () => { clearAdminSession(); show(); }, 'right')),
+      button('退出管理', clearStaffSession, 'right')),
     ...sections);
 }
 
-show();
+const savedStaffPassword = sessionStorage.getItem('choir-staff-password');
+if (savedStaffPassword) enterStaff(savedStaffPassword).catch(clearStaffSession);
+else showStaffLogin();
