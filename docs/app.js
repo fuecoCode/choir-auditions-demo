@@ -283,9 +283,11 @@ function showAdminLogin() {
 function dataTable(headers, rows) {
   const head = element('thead', {}, element('tr', {}, headers.map(value => element('th', { scope: 'col' }, value))));
   const body = element('tbody', {}, rows.map(row => element('tr', {}, row.map(value => element('td', {}, value)))));
-  const region = element('div', { className: 'table-scroll', tabIndex: 0, ariaLabel: '可橫向捲動的評分表' },
+  const wide = headers.length > 4;
+  const region = element('div', { className: 'table-scroll' + (wide ? ' wide-table' : ''), tabIndex: 0,
+    role: 'region', ariaLabel: wide ? '可橫向捲動的評分表' : '資料表' },
     element('table', {}, head, body));
-  return region;
+  return wide ? element('div', {}, element('small', { className: 'table-swipe-hint' }, '左右滑動可查看全部欄位'), region) : region;
 }
 
 function download(filename, rows) {
