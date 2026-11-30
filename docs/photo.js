@@ -38,7 +38,7 @@ function questionnairePhoto(value) {
     if (fileId && /^[\w-]+$/.test(fileId)) {
       const preview = new URL('https://drive.google.com/thumbnail');
       preview.searchParams.set('id', fileId);
-      preview.searchParams.set('sz', 'w400');
+      preview.searchParams.set('sz', 'w1200');
       const resourceKey = original.searchParams.get('resourcekey');
       if (resourceKey) preview.searchParams.set('resourcekey', resourceKey);
       return { link: original.href, preview: preview.href };
@@ -61,8 +61,23 @@ function photoSection(person, path, token) {
     href: submitted.link, target: '_blank', rel: 'noopener noreferrer', textContent: '開啟報名照片原連結',
   }) : null;
   const image = element('img', {
-    className: 'portrait', alt: person.name + '的照片', hidden: true, referrerPolicy: 'no-referrer',
+    className: 'portrait', alt: '', referrerPolicy: 'no-referrer',
   });
+  let uploadedPhoto;
+  const enlarged = element('img', { alt: person.name + '的照片', referrerPolicy: 'no-referrer' });
+  const close = button('關閉', () => dialog.close());
+  const dialog = element('dialog', { className: 'photo-dialog', ariaLabel: person.name + '的照片' }, close, enlarged);
+  dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+  dialog.onclose = () => enlarged.removeAttribute('src');
+  const zoom = element('button', {
+    type: 'button', className: 'portrait-zoom', hidden: true, ariaLabel: '放大' + person.name + '的照片',
+    onclick: () => {
+      const source = uploadedPhoto ? URL.createObjectURL(uploadedPhoto) : null;
+      enlarged.src = source ?? submitted.preview;
+      if (source) enlarged.decode().catch(() => {}).finally(() => URL.revokeObjectURL(source));
+      dialog.showModal();
+    },
+  }, image);
   const empty = element('div', { className: 'portrait placeholder', ariaHidden: 'true' },
     Array.from(person.name)[0]);
   const status = element('p', { className: 'muted', role: 'status' }, '載入照片中…');
@@ -87,7 +102,8 @@ function photoSection(person, path, token) {
       if (showingOriginal) return;
       showingOriginal = true;
       etag = undefined;
-      image.hidden = true;
+      zoom.hidden = true;
+      uploadedPhoto = undefined;
       empty.hidden = false;
       if (!submitted) {
         status.textContent = '尚未提供照片';
@@ -99,7 +115,7 @@ function photoSection(person, path, token) {
         await Promise.race([image.decode(), new Promise((_, reject) => {
           timeout = setTimeout(() => reject(new Error('照片預覽逾時')), 5000);
         })]);
-        image.hidden = false;
+        zoom.hidden = false;
         empty.hidden = true;
         status.textContent = '報名表提供的照片';
       } catch {
@@ -111,17 +127,19 @@ function photoSection(person, path, token) {
       return;
     }
     if (!response.ok) throw new Error('無法載入照片，請重新開啟應試資料。');
-    const source = URL.createObjectURL(await response.blob());
+    const blob = await response.blob();
+    const source = URL.createObjectURL(blob);
     try {
       image.src = source;
       await image.decode();
-      image.hidden = false;
+      uploadedPhoto = blob;
+      zoom.hidden = false;
       empty.hidden = true;
       status.textContent = '';
       etag = response.headers.get('ETag');
       showingOriginal = false;
     } catch {
-      image.hidden = true;
+      zoom.hidden = true;
       empty.hidden = false;
       throw new Error('無法顯示照片，請重新上傳。');
     } finally {
@@ -133,7 +151,7 @@ function photoSection(person, path, token) {
     picker.onchange = async () => {
       const file = picker.files[0];
       picker.value = '';
-      if (!file || (!image.hidden && !confirm('要更換這位應試者的照片嗎？'))) return;
+      if (!file || (!zoom.hidden && !confirm('要更換這位應試者的照片嗎？'))) return;
       setBusy(true);
       status.textContent = '上傳照片中…';
       try {
@@ -151,7 +169,7 @@ function photoSection(person, path, token) {
       }
     };
   }
-  const section = element('div', { className: 'photo-section' }, image, empty,
+  const section = element('div', { className: 'photo-section' }, zoom, empty, dialog,
     element('div', {}, element('strong', {}, '應試者照片'),
       element('div', { className: 'row photo-actions' }, take, pick), status, originalLink, camera, gallery));
   async function refresh() {

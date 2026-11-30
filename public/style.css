@@ -39,7 +39,13 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .columns { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 1rem; align-items: start; }
 .photo-section { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
 .photo-section > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.portrait { width: 5rem; height: 5rem; border-radius: .8rem; object-fit: cover; flex: none; }
+.portrait { width: clamp(6rem, 22vw, 8rem); height: clamp(6rem, 22vw, 8rem); border-radius: .8rem; object-fit: cover; flex: none; }
+.portrait-zoom { padding: 0; border: 0; background: none; border-radius: .8rem; cursor: zoom-in; }
+.portrait-zoom img { display: block; }
+.photo-dialog { max-width: calc(100vw - 2rem); padding: .75rem; border: 0; border-radius: .8rem; }
+.photo-dialog::backdrop { background: rgb(0 0 0 / 75%); }
+.photo-dialog button { display: block; margin: 0 0 .5rem auto; }
+.photo-dialog img { display: block; max-width: min(90vw, 56rem); max-height: 75vh; object-fit: contain; }
 .portrait.placeholder { display: grid; place-items: center; background: #e8f2eb; color: var(--green); font-size: 1.75rem; font-weight: 700; }
 .portrait[hidden] { display: none; }
 .photo-actions { margin: .35rem 0; }
