@@ -2,11 +2,18 @@ const numberInput = document.querySelector('#number-input');
 const numberEditor = document.querySelector('#number-editor');
 const numberDisplay = document.querySelector('#my-number');
 const statusDisplay = document.querySelector('#queue-status');
+const applicantQueue = /\/applicant\/queue\/?$/.test(location.pathname);
 const stages = ['interview', 'audition'];
 let snapshot = null;
 let polling = false;
-let own = parseNumber(new URLSearchParams(location.search).get('number'));
-try { own ??= parseNumber(localStorage.getItem('choir-queue-number')); } catch {}
+let own = null;
+if (applicantQueue) {
+  numberEditor.hidden = true;
+  document.querySelector('#queue-current-link').href = location.pathname;
+} else {
+  own = parseNumber(new URLSearchParams(location.search).get('number'));
+  try { own ??= parseNumber(localStorage.getItem('choir-queue-number')); } catch {}
+}
 
 function parseNumber(value) {
   return value && /^[0-9]{1,9}$/.test(value) && Number(value) > 0 ? Number(value) : null;
@@ -58,20 +65,28 @@ document.querySelector('#number-form').onsubmit = event => {
 };
 
 async function useApplicantSession() {
+  const questionnaire = document.querySelector('#queue-questionnaire-link').href;
   try {
     const token = sessionStorage.getItem('choir-applicant-session');
-    if (!token) return;
+    if (!token) {
+      location.replace(questionnaire);
+      return false;
+    }
     const response = await demoFetch('/api/applicant-session', {
       headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
     });
-    if (response.status === 401) sessionStorage.removeItem('choir-applicant-session');
-    if (!response.ok) return;
+    if (response.status === 401) {
+      sessionStorage.removeItem('choir-applicant-session');
+      location.replace(questionnaire);
+      return false;
+    }
+    if (!response.ok) throw new Error();
     const { id } = await response.json();
     own = id;
-    numberEditor.hidden = true;
-    render();
+    return true;
   } catch {
-    // The public queue can still show the remembered number.
+    setText(statusDisplay, '暫時無法確認登入狀態，請重新整理再試。');
+    return false;
   }
 }
 
@@ -94,13 +109,17 @@ async function refresh() {
   }
 }
 
-render();
-useApplicantSession();
-refresh();
-setInterval(refresh, 5000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refresh();
-});
+async function startQueue() {
+  if (applicantQueue && !await useApplicantSession()) return;
+  render();
+  refresh();
+  setInterval(refresh, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  });
+}
+
+startQueue();
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload();
 });
