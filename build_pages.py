@@ -58,7 +58,6 @@ for filename in ('index.html', 'staff.html', 'queue.html', 'applicant.html', 'ap
         content = content.replace("fetch('/api/", "demoFetch('/api/")
     if filename == 'app.js':
         content = content.replace("href: '/queue'", "href: 'queue.html'")
-        content = content.replace("new URL('/queue', location.origin)", "new URL('queue.html', location.href)")
     destination = docs / filename
     if filename == 'applicant-questionnaire.html':
         destination = docs / 'applicant/questionnaire/index.html'

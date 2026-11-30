@@ -290,8 +290,8 @@ function queueControls(applicants, queues) {
   const heading = element('div', { className: 'row' }, element('h2', {}, '現場叫號'), queueLink);
   if (!applicants.length) return panel(heading, element('p', {}, '匯入應試名單後即可叫號。'));
 
-  function applicantSelect(placeholder, value, required = false) {
-    const select = element('select', { required }, option('', placeholder),
+  function applicantSelect(placeholder, value) {
+    const select = element('select', {}, option('', placeholder),
       applicants.map(person => option(person.id, number(person.id) + ' · ' + person.name)));
     select.value = value ?? '';
     return select;
@@ -317,30 +317,8 @@ function queueControls(applicants, queues) {
     }, label('目前號碼', current), label('下一個號碼', upcoming), submit('更新' + title + '叫號')));
   }
 
-  const selected = applicantSelect('請選擇應試者', '', true);
-  const link = element('input', { type: 'url', readOnly: true });
-  const share = element('div', { hidden: true }, label('個人號碼牌連結', link));
-  selected.onchange = () => { share.hidden = true; };
-  const copy = button('取得個人號碼牌', async () => {
-    if (!selected.reportValidity()) return;
-    const id = selected.value;
-    const url = new URL('/queue', location.origin);
-    url.searchParams.set('number', id);
-    link.value = url.href;
-    share.hidden = false;
-    link.focus();
-    link.select();
-    try {
-      await navigator.clipboard.writeText(url.href);
-      notify('已複製 ' + number(id) + ' 號的號碼牌連結');
-    } catch {
-      notify('請複製已選取的號碼牌連結');
-    }
-  });
   return panel(heading,
-    element('div', { className: 'queue-grid' }, stageControls('interview', '面試'), stageControls('audition', '試唱')),
-    element('details', {}, element('summary', {}, '發放號碼牌'),
-      element('div', { className: 'stack' }, label('應試者', selected), copy, share)));
+    element('div', { className: 'queue-grid' }, stageControls('interview', '面試'), stageControls('audition', '試唱')));
 }
 
 function judgeSlotControls(judgeCount) {
