@@ -2,7 +2,6 @@ import argparse
 import base64
 import binascii
 import csv
-import hashlib
 import hmac
 import io
 import json
@@ -148,7 +147,6 @@ def initialize(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS applicants(id INTEGER PRIMARY KEY, name TEXT NOT NULL, answers TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS judges(id INTEGER PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL);
-    CREATE TABLE IF NOT EXISTS judge_invites(judge INTEGER PRIMARY KEY, digest TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS applicant_photos(
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id), jpeg BLOB NOT NULL
     );
@@ -283,26 +281,17 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute('BEGIN IMMEDIATE')
                     if number > judge_count(db):
                         raise RequestError('請選擇有效的考官編號。')
-                    if not self.server.demo:
-                        invite = body.get('invite')
-                        registered = db.execute('SELECT digest FROM judge_invites WHERE judge=?', (number,)).fetchone()
-                        if not isinstance(invite, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', invite) or (
-                            registered is None or not hmac.compare_digest(
-                                registered['digest'], hashlib.sha256(invite.encode('ascii')).hexdigest())
-                        ):
-                            raise RequestError('請使用管理端提供的考官邀請連結。', 403)
                     cursor = db.execute(
                         "INSERT INTO judges VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                         "token=excluded.token WHERE judges.token LIKE 'released:%' AND judges.name=excluded.name",
                         (number, name.strip(), judge_token))
                     if not cursor.rowcount:
                         raise RequestError('此編號已使用，或姓名與原登記不符。', 409)
-                    db.execute('DELETE FROM judge_invites WHERE judge=?', (number,))
             except sqlite3.IntegrityError:
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
         if self.path in ('/api/results', '/api/import', '/api/release', '/api/queue',
-                         '/api/judge-invite', '/api/judge-slots'):
+                         '/api/judge-slots'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             if route == ('POST', '/api/import') and isinstance(body.get('csv'), str):
@@ -323,19 +312,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.update_queue(db, body)
             if route == ('POST', '/api/judge-slots'):
                 return self.update_judge_slots(db, body.get('count'))
-            if route == ('POST', '/api/judge-invite'):
-                number = body.get('judge')
-                if type(number) is not int or not 1 <= number <= 99:
-                    raise RequestError('請選擇有效的考官編號。')
-                invite = secrets.token_urlsafe(32)
-                with db:
-                    db.execute('BEGIN IMMEDIATE')
-                    if number > judge_count(db):
-                        raise RequestError('請選擇有效的考官編號。')
-                    db.execute('INSERT INTO judge_invites VALUES (?, ?) '
-                               'ON CONFLICT(judge) DO UPDATE SET digest=excluded.digest',
-                               (number, hashlib.sha256(invite.encode('ascii')).hexdigest()))
-                return {'token': invite}
             raise RequestError('操作有誤。', 400)
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
         if not photo_path and route not in (('GET', '/api/roster'), ('POST', '/api/review')):
@@ -383,7 +359,6 @@ class Handler(BaseHTTPRequestHandler):
             if used is not None and used > count:
                 raise RequestError(f'{used} 號考官已登記，名額至少須保留到 {used} 位。', 409)
             db.execute('UPDATE settings SET judges=?', (count,))
-            db.execute('DELETE FROM judge_invites WHERE judge>?', (count,))
         return {'count': count}
 
     def applicant_login(self, db, number, name):

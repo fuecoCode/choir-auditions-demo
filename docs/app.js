@@ -113,23 +113,15 @@ function showJoin() {
     app.replaceChildren(heading('招生評分', '請等招生管理人員設定考官名額。'));
     return;
   }
-  const invitation = new URLSearchParams(location.hash.slice(1));
-  const invite = invitation.get('invite');
-  if (!config.demo && !invite) {
-    app.replaceChildren(heading('招生評分', '請使用招生管理人員發給你的考官邀請連結。'));
-    return;
-  }
   const select = element('select', { required: true },
     option('', '請選擇考官編號'),
     config.slots.map(slot => option(slot.id, number(slot.id) + ' 號考官' + (slot.taken ? '（使用中）' : ''), slot.taken)));
-  if (invitation.has('judge')) select.value = invitation.get('judge');
   const name = element('input', { required: true, maxLength: 40, autocomplete: 'name', placeholder: '請輸入姓名' });
   const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
   const card = panel(element('h2', { textContent: '面試官報到' }), formWith(async () => {
-    const result = await api('join', '', { id: Number(select.value), name: name.value, invite, password: password.value });
+    const result = await api('join', '', { id: Number(select.value), name: name.value, password: password.value });
     judgeToken = result.token;
     localStorage.setItem('choir-judge', judgeToken);
-    if (invite) history.replaceState(null, '', location.pathname + location.search);
     await show('judge');
   }, label('考官編號', select), label('姓名', name), label('面試官密碼', password), submit('開始評分')));
   card.classList.add('narrow');
@@ -482,33 +474,6 @@ function queueControls(applicants, queues) {
       element('div', { className: 'stack' }, label('應試者', selected), copy, share)));
 }
 
-function judgeInviteControls() {
-  const select = element('select', { required: true }, option('', '請選擇考官編號'),
-    config.slots.map(slot => option(slot.id, number(slot.id) + ' 號考官', slot.taken)));
-  const link = element('input', { type: 'url', readOnly: true });
-  const share = element('div', { hidden: true }, label('考官邀請連結', link));
-  select.onchange = () => { share.hidden = true; link.value = ''; };
-  const form = formWith(async () => {
-    const judge = Number(select.value);
-    const { token } = await api('judge-invite', adminKey, { judge });
-    if (Number(select.value) !== judge) return;
-    const url = new URL('/staff', location.origin);
-    url.hash = new URLSearchParams({ judge, invite: token }).toString();
-    link.value = url.href;
-    share.hidden = false;
-    link.focus();
-    link.select();
-    try {
-      await navigator.clipboard.writeText(url.href);
-      notify('已複製考官邀請連結');
-    } catch {
-      notify('請複製已選取的考官邀請連結');
-    }
-  }, label('考官編號', select), submit('產生考官邀請'), share);
-  return panel(element('details', {}, element('summary', {}, '邀請考官'),
-    element('p', { className: 'muted' }, '請私下交付連結，每個連結限登記一次。'), form));
-}
-
 function judgeSlotControls(judgeCount) {
   const count = element('input', {
     type: 'number', inputMode: 'numeric', min: 1, max: 99, step: 1, required: true, value: judgeCount || '',
@@ -518,7 +483,7 @@ function judgeSlotControls(judgeCount) {
       '。名額會影響總表的評齊判定。'),
     formWith(async () => {
       if (count.valueAsNumber < judgeCount &&
-          !confirm('要減少考官名額嗎？移除編號的未使用邀請將失效。')) return;
+          !confirm('要減少考官名額嗎？')) return;
       await api('judge-slots', adminKey, { count: count.valueAsNumber });
       if (tab === 'admin') await show('admin');
       notify('考官名額已更新');
@@ -630,7 +595,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     ['queue', '現場叫號', queueControls(applicants, queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), rosterPanel],
     ['judges', '考官管理', judgeSlotControls(judgeCount),
-      config.demo || !judgeCount ? null : judgeInviteControls(), config.staticDemo ? null : panel(devices)],
+      config.staticDemo ? null : panel(devices)],
   ]);
   app.replaceChildren(heading('招生管理', '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者'),
     element('div', { className: 'row' }, button('重新整理', () => show()),
