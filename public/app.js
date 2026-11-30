@@ -389,6 +389,25 @@ function resultsUnlockPanel() {
     label('評分總表密碼', password), submit('解鎖評分總表')));
 }
 
+function drawTotalChart(container, applicants, maxScore, judgeCount) {
+  const scored = applicants.filter(person => Number.isFinite(person.total))
+    .sort((a, b) => b.total - a.total || a.id - b.id);
+  if (!scored.length) {
+    container.replaceChildren(element('p', { className: 'muted' }, '目前篩選範圍內沒有總分可比較。'));
+    return;
+  }
+  const bars = scored.map(person => {
+    const name = number(person.id) + ' · ' + person.name;
+    const progress = person.reviews.length < judgeCount
+      ? element('small', {}, '未評齊 ' + person.reviews.length + ' / ' + judgeCount) : null;
+    return element('li', { className: 'total-bar-row' },
+      element('div', { className: 'total-bar-label' }, element('strong', {}, name), progress),
+      element('meter', { className: 'total-bar', min: 0, max: maxScore, value: person.total, ariaLabel: name }),
+      element('span', { className: 'total-bar-value' }, person.total.toFixed(2)));
+  });
+  container.replaceChildren(element('ul', { className: 'total-bars' }, bars));
+}
+
 function showResults({ judges, applicants, queues, judgeCount = config.slots.length, resultsUnlocked }) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
@@ -397,6 +416,8 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     option('total', '綜合分數'), config.items.map((item, i) => option(i, item)), option('id', '應試編號'));
   const filter = element('select', {}, option('all', '全部'), option('complete', '已評齊'), option('incomplete', '尚未評齊'));
   const region = element('div');
+  const chart = element('div', { ariaLive: 'polite' });
+  const maxScore = config.max * config.items.length;
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
   const headers = ['名次', '編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官'];
   let exportRows = [];
@@ -409,6 +430,7 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     let eligible = 0;
     let preceding = null;
     exportRows = [];
+    const visiblePeople = [];
     for (const person of people) {
       const complete = isComplete(person);
       const score = rating(person, key);
@@ -420,12 +442,14 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
         place = rank;
       }
       if (filter.value === 'complete' && !complete || filter.value === 'incomplete' && complete) continue;
+      visiblePeople.push(person);
       exportRows.push([place, number(person.id), person.name,
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
         person.total?.toFixed(2) ?? '—', person.reviews.filter(review => review.golden).length,
         person.reviews.length + ' / ' + judgeCount]);
     }
     region.replaceChildren(exportRows.length ? dataTable(headers, exportRows) : element('p', {}, '沒有符合條件的評分資料。'));
+    if (resultsUnlocked) drawTotalChart(chart, visiblePeople, maxScore, judgeCount);
   }
   order.onchange = filter.onchange = renderTable;
   renderTable();
@@ -462,6 +486,9 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
   const scorePanel = panel(element('h2', {}, '評分總表'),
     element('p', { className: 'muted' }, '各項取已提交考官的平均，綜合分數為五項平均分相加。考官全數提交後列入名次，同分並列。'),
     element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
+    element('section', { className: 'total-chart', ariaLabel: '總分比較' },
+      element('div', { className: 'row' }, element('h3', {}, '總分比較'),
+        element('small', { className: 'right' }, '滿分 ' + maxScore)), chart),
     region, element('div', { className: 'row metrics' },
       button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
       button('下載考官明細', () => download('考官評分明細.csv', [detailHeaders, ...detailRows]))));
