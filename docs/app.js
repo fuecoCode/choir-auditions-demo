@@ -454,6 +454,8 @@ function judgeReviewDetails(judges, applicants) {
 
 function admissionsPanel(applicants, admissions) {
   const title = element('h2', {}, '最終錄取名單');
+  const updateRequired = '目前的伺服器版本尚未支援儲存錄取名單，請聯絡管理員更新部署。';
+  if (admissions == null) return panel(title, element('p', { role: 'status' }, updateRequired));
   if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
   const savedList = element('div', { ariaLive: 'polite' });
   function renderSaved() {
@@ -484,7 +486,12 @@ function admissionsPanel(applicants, admissions) {
     formWith(async () => {
       const selected = Object.fromEntries(choices.filter(choice => choice.selected.checked)
         .map(({ person, voice }) => [person.id, voice.value]));
-      ({ admissions } = await api('results', adminKey, { previous: admissions, admissions: selected }));
+      try {
+        ({ admissions } = await api('results', adminKey, { previous: admissions, admissions: selected }));
+      } catch (error) {
+        if (error.status === 400 && error.message === '操作有誤。') throw new Error(updateRequired);
+        throw error;
+      }
       renderSaved();
       notify('已儲存最終錄取名單');
     }, dataTable(['錄取', '編號', '稱呼', '最終聲部'], choices.map(({ person, selected, voice }) =>
@@ -493,7 +500,7 @@ function admissionsPanel(applicants, admissions) {
   return panel(title, savedList, editor);
 }
 
-function showResults({ judges, applicants, queues, judgeCount = config.slots.length, resultsUnlocked, admissions = {} }) {
+function showResults({ judges, applicants, queues, judgeCount = config.slots.length, resultsUnlocked, admissions }) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;

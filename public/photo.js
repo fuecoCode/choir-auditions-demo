@@ -86,11 +86,11 @@ function photoSection(person, path, token) {
   const gallery = element('input', { type: 'file', accept: 'image/*', hidden: true });
   const take = button('現場拍照', () => camera.click());
   const pick = button('選擇照片', () => gallery.click());
+  const reload = button('重新整理照片', refresh);
   let etag;
-  let showingOriginal = false;
 
   function setBusy(busy) {
-    take.disabled = pick.disabled = busy;
+    take.disabled = pick.disabled = reload.disabled = busy;
   }
 
   async function loadPhoto() {
@@ -99,8 +99,6 @@ function photoSection(person, path, token) {
     const response = await fetch('/api/' + path, { headers, cache: 'no-store' });
     if (response.status === 304) return;
     if (response.status === 404) {
-      if (showingOriginal) return;
-      showingOriginal = true;
       etag = undefined;
       zoom.hidden = true;
       uploadedPhoto = undefined;
@@ -137,7 +135,6 @@ function photoSection(person, path, token) {
       empty.hidden = true;
       status.textContent = '';
       etag = response.headers.get('ETag');
-      showingOriginal = false;
     } catch {
       zoom.hidden = true;
       empty.hidden = false;
@@ -169,11 +166,8 @@ function photoSection(person, path, token) {
       }
     };
   }
-  const section = element('div', { className: 'photo-section' }, zoom, empty, dialog,
-    element('div', {}, element('strong', {}, '應試者照片'),
-      element('div', { className: 'row photo-actions' }, take, pick), status, originalLink, camera, gallery));
   async function refresh() {
-    if (take.disabled) return;
+    if (reload.disabled) return;
     setBusy(true);
     try {
       await loadPhoto();
@@ -184,12 +178,8 @@ function photoSection(person, path, token) {
     }
   }
   refresh();
-  if (path.startsWith('photos/')) {
-    const timer = setInterval(() => {
-      if (!section.isConnected) clearInterval(timer);
-      else if (!document.hidden) refresh();
-    }, 5000);
-  }
-  return section;
+  return element('div', { className: 'photo-section' }, zoom, empty, dialog,
+    element('div', {}, element('strong', {}, '應試者照片'),
+      element('div', { className: 'row photo-actions' }, take, pick, reload), status, originalLink, camera, gallery));
 }
 
