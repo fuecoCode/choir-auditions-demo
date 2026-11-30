@@ -132,6 +132,8 @@ main > nav + #app { margin-top: 1.25rem; }
 .total-bar::-moz-meter-bar { background: var(--green); }
 .total-bar-value { font-variant-numeric: tabular-nums; }
 .judge-detail { border: 1px solid var(--line); border-radius: .65rem; padding: .5rem .75rem; }
+.judge-detail td { vertical-align: top; }
+.wrapped-review-text { width: clamp(9rem, 45vw, 22rem); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 620px) {
   .admin-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }

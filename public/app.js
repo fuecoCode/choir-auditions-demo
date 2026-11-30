@@ -280,9 +280,11 @@ function showAdminLogin() {
   app.replaceChildren(heading('招生管理', '匯入應試名單、查看評分進度與下載總表。'), card);
 }
 
-function dataTable(headers, rows) {
+function dataTable(headers, rows, wrapColumns = []) {
   const head = element('thead', {}, element('tr', {}, headers.map(value => element('th', { scope: 'col' }, value))));
-  const body = element('tbody', {}, rows.map(row => element('tr', {}, row.map(value => element('td', {}, value)))));
+  const body = element('tbody', {}, rows.map(row => element('tr', {}, row.map((value, index) =>
+    element('td', {}, wrapColumns.includes(headers[index])
+      ? element('div', { className: 'wrapped-review-text' }, value) : value)))));
   const wide = headers.length > 4;
   const region = element('div', { className: 'table-scroll' + (wide ? ' wide-table' : ''), tabIndex: 0,
     role: 'region', ariaLabel: wide ? '可橫向捲動的評分表' : '資料表' },
@@ -427,7 +429,7 @@ function judgeReviewDetails(judges, applicants) {
     const title = number(id) + ' 號考官' + (name ? ' · ' + name : '');
     return element('details', { className: 'judge-detail' },
       element('summary', {}, element('strong', {}, title), element('small', {}, ' · ' + rows.length + ' 筆評分')),
-      dataTable(headers, rows),
+      dataTable(headers, rows, ['總評', '備註']),
       element('div', { className: 'row metrics' },
         button('下載 ' + number(id) + ' 號考官明細', () =>
           download('考官' + number(id) + '評分明細.csv', [headers, ...rows]))));
