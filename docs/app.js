@@ -452,7 +452,48 @@ function judgeReviewDetails(judges, applicants) {
   return { detail, downloadAll: () => download('考官評分明細.csv', [headers, ...ordered.flatMap(([, rows]) => rows)]) };
 }
 
-function showResults({ judges, applicants, queues, judgeCount = config.slots.length, resultsUnlocked }) {
+function admissionsPanel(applicants, admissions) {
+  const title = element('h2', {}, '最終錄取名單');
+  if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
+  const savedList = element('div', { ariaLive: 'polite' });
+  function renderSaved() {
+    const rows = applicants.filter(person => Object.hasOwn(admissions, person.id))
+      .map(person => [number(person.id), person.name, admissions[person.id]]);
+    savedList.replaceChildren(rows.length ? dataTable(['編號', '稱呼', '最終聲部'], rows)
+      : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'));
+  }
+  renderSaved();
+  const choices = applicants.map(person => {
+    const name = number(person.id) + ' · ' + person.name;
+    const selected = element('input', { type: 'checkbox', className: 'admission-checkbox',
+      checked: Object.hasOwn(admissions, person.id),
+      ariaLabel: '錄取 ' + name });
+    const voice = element('select', { ariaLabel: name + '的最終聲部' },
+      option('', '請選擇'), voiceOptions.map(value => option(value, value)));
+    voice.value = admissions[person.id] ?? '';
+    function update() {
+      voice.disabled = !selected.checked;
+      voice.required = selected.checked;
+    }
+    selected.onchange = update;
+    update();
+    return { person, selected, voice };
+  });
+  const editor = element('details', { open: !Object.keys(admissions).length },
+    element('summary', {}, '編輯錄取名單'),
+    formWith(async () => {
+      const selected = Object.fromEntries(choices.filter(choice => choice.selected.checked)
+        .map(({ person, voice }) => [person.id, voice.value]));
+      ({ admissions } = await api('results', adminKey, { previous: admissions, admissions: selected }));
+      renderSaved();
+      notify('已儲存最終錄取名單');
+    }, dataTable(['錄取', '編號', '稱呼', '最終聲部'], choices.map(({ person, selected, voice }) =>
+      [selected, number(person.id), person.name, voice])),
+    submit('儲存錄取名單')));
+  return panel(title, savedList, editor);
+}
+
+function showResults({ judges, applicants, queues, judgeCount = config.slots.length, resultsUnlocked, admissions = {} }) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
@@ -540,7 +581,8 @@ function showResults({ judges, applicants, queues, judgeCount = config.slots.len
     applicants.length ? dataTable(['受試編號', '稱呼'], applicants.map(person => [number(person.id), person.name]))
       : element('p', {}, '目前沒有應試資料。'));
   const sections = adminSections([
-    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, detail] : [resultsUnlockPanel()])],
+    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
+      : [resultsUnlockPanel()])],
     ['queue', '現場叫號', queueControls(applicants, queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), rosterPanel],
     ['judges', '考官管理', judgeSlotControls(judgeCount),

@@ -31,6 +31,7 @@ button.primary, nav button[aria-current="page"] { color: white; background: var(
 nav button { border-color: transparent; }
 :focus-visible { outline: 3px solid #bb742b; outline-offset: 2px; }
 input, select, textarea { color: inherit; width: 100%; padding: .5rem .7rem; background: white; min-width: 0; }
+.admission-checkbox { width: 1.25rem; min-height: 1.25rem; vertical-align: middle; }
 textarea { resize: vertical; min-height: 5rem; }
 label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .panel { background: white; border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 3vw, 1.5rem); margin: 1rem 0; min-width: 0; }

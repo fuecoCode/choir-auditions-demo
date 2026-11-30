@@ -95,9 +95,26 @@ async function demoFetch(url, options = {}) {
     if (route === 'results') {
       const key = new Headers(options.headers).get('X-Results-Token');
       const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token') === key);
+      const admissions = state.admissions ?? {};
+      if (options.method === 'POST') {
+        if (!resultsUnlocked) return error('請重新解鎖評分總表。', 403);
+        if (JSON.stringify(payload?.previous) !== JSON.stringify(admissions)) {
+          return error('錄取名單已更新，請重新整理後再編輯。', 409);
+        }
+        const selected = payload?.admissions;
+        const voices = ['Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2'];
+        if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
+            Object.entries(selected).some(([id, voice]) =>
+              !seed.applicants.some(person => String(person.id) === id) || !voices.includes(voice))) {
+          return error('請確認受試編號並為每位錄取者選擇最終聲部。');
+        }
+        state.admissions = selected;
+        return save({ admissions: selected });
+      }
       const applicants = resultsUnlocked ? seed.applicants.map(summarize)
         : seed.applicants.map(({ id, name }) => ({ id, name }));
-      return reply({ judges, applicants, queues: state.queues, judgeCount, resultsUnlocked });
+      return reply({ judges, applicants, queues: state.queues, judgeCount, resultsUnlocked,
+        ...(resultsUnlocked ? { admissions } : {}) });
     }
     if (route === 'judge-slots') {
       const count = payload?.count;

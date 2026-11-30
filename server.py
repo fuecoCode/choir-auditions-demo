@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ITEMS = ['音準', '音色', '音感', '視譜', '節奏感']
+ADMISSION_VOICES = ('Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2')
 NOTES = ['最低音', '最高音', '聲部', '總評', '備註']
 MAX_PHOTO_BYTES = 2_000_000
 QUEUE_STAGES = ('interview', 'audition')
@@ -151,8 +152,9 @@ def store_roster(db, source):
             photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=? '
                                       'UNION ALL SELECT 1 FROM applicant_submitted_photos WHERE applicant=?',
                                       (number, number)).fetchone()
-            if previous and previous['name'] != name and (scored or photographed):
-                raise ValueError(f'編號 {number} 已有評分或照片，匯入資料的姓名與原資料不同。')
+            admitted = db.execute('SELECT 1 FROM admissions WHERE applicant=?', (number,)).fetchone()
+            if previous and previous['name'] != name and (scored or photographed or admitted):
+                raise ValueError(f'編號 {number} 已有評分、照片或錄取紀錄，匯入資料的姓名與原資料不同。')
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
     return len(roster)
@@ -275,6 +277,9 @@ def initialize(db):
         judge INTEGER PRIMARY KEY, applicant INTEGER NOT NULL,
         FOREIGN KEY(applicant, judge) REFERENCES reviews(applicant, judge)
     );
+    CREATE TABLE IF NOT EXISTS admissions(
+        applicant INTEGER PRIMARY KEY REFERENCES applicants(id), voice TEXT NOT NULL
+    );
     """)
 
 
@@ -287,6 +292,10 @@ def queue_status(db):
 
 def judge_count(db):
     return db.execute('SELECT judges FROM settings').fetchone()['judges']
+
+
+def admission_list(db):
+    return {str(row['applicant']): row['voice'] for row in db.execute('SELECT applicant, voice FROM admissions')}
 
 
 class RequestError(ValueError):
@@ -447,11 +456,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise RequestError('這個考官編號尚未使用。', 404)
                     db.execute('UPDATE judges SET token=? WHERE id=?', ('released:' + secrets.token_urlsafe(32), number))
                 return {'ok': True}
-            if route == ('GET', '/api/results'):
+            if self.path == '/api/results':
                 key = self.headers.get('X-Results-Token', '')
                 with self.server.results_lock:
                     unlocked = self.server.results_sessions.get(key, 0) > time.monotonic()
-                return self.results(db, unlocked)
+                if self.command == 'GET':
+                    return self.results(db, unlocked)
+                if not unlocked:
+                    raise RequestError('請重新解鎖評分總表。', 403)
+                return self.save_admissions(db, body)
             if route == ('POST', '/api/results-unlock'):
                 return self.unlock_results(body)
             if route == ('POST', '/api/queue'):
@@ -635,6 +648,25 @@ class Handler(BaseHTTPRequestHandler):
             sessions[key] = now + RESULTS_SESSION_SECONDS
         return {'token': key}
 
+    def save_admissions(self, db, body):
+        admissions = body.get('admissions')
+        if not isinstance(admissions, dict) or any(
+            not re.fullmatch(r'[1-9][0-9]{0,8}', number) or voice not in ADMISSION_VOICES
+            for number, voice in admissions.items()
+        ):
+            raise RequestError('請確認受試編號並為每位錄取者選擇最終聲部。')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if body.get('previous') != admission_list(db):
+                raise RequestError('錄取名單已更新，請重新整理後再編輯。', 409)
+            ids = {str(row['id']) for row in db.execute('SELECT id FROM applicants')}
+            if not admissions.keys() <= ids:
+                raise RequestError('名單有不存在的受試編號，請重新整理。')
+            db.execute('DELETE FROM admissions')
+            for number, voice in admissions.items():
+                db.execute('INSERT INTO admissions(applicant, voice) VALUES (?, ?)', (int(number), voice))
+        return {'admissions': admissions}
+
     def results(self, db, unlocked):
         db.execute('BEGIN')
         judges = [dict(row) for row in db.execute(
@@ -660,7 +692,7 @@ class Handler(BaseHTTPRequestHandler):
                      for i in range(len(ITEMS))] if entries else None
             total = sum(sum(entry['scores']) for entry in entries) / len(entries) if entries else None
             applicants.append(dict(row) | {'reviews': entries, 'means': means, 'total': total})
-        return {**result, 'applicants': applicants}
+        return {**result, 'applicants': applicants, 'admissions': admission_list(db)}
 
 
 def main():
