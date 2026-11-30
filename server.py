@@ -163,6 +163,32 @@ def connect(path):
     return db
 
 
+def postgres_startup_error(error):
+    cause = error.__cause__
+    sqlstate = getattr(cause, 'sqlstate', None)
+    if sqlstate and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+        return f'SQLSTATE {sqlstate}'
+
+    # libpq connection failures can lack a SQLSTATE. Log fixed descriptions
+    # because the original exception can include parts of DATABASE_URL.
+    message = str(cause).lower()
+    for fragments, description in (
+        (('invalid uri', 'invalid percent', 'invalid connection option', 'missing "="', 'invalid integer value'),
+         'DATABASE_URL 格式無法解析'),
+        (('password authentication failed', 'wrong password', 'no password supplied'),
+         '資料庫密碼驗證失敗'),
+        (('tenant or user not found',), 'Supabase pooler 找不到專案或資料庫使用者'),
+        (('could not translate host name', 'name or service not known'), '無法解析資料庫主機名稱'),
+        (('network is unreachable', 'no route to host'), '無法連到資料庫網路'),
+        (('timeout expired', 'connection timed out'), '資料庫連線逾時'),
+        (('connection refused',), '資料庫拒絕連線'),
+        (('certificate verify failed', 'ssl error', 'ssl is required'), '資料庫 TLS 連線失敗'),
+    ):
+        if any(fragment in message for fragment in fragments):
+            return description
+    return '資料庫未提供可安全顯示的錯誤代碼'
+
+
 class PostgresConnection:
     def __init__(self, url):
         import psycopg
@@ -679,8 +705,10 @@ def main():
     def connect_db():
         return PostgresConnection(database_url) if database_url else connect(args.db)
 
+    database_stage = '連線及設定工作階段'
     try:
         with closing(connect_db()) as db:
+            database_stage = '初始化資料庫結構與場次設定'
             if not database_url:
                 initialize(db)
             with db:
@@ -701,7 +729,9 @@ def main():
                                (args.score_max, args.judges or (3 if args.demo else 0)))
             if not config and args.demo:
                 store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if database_url:
+            parser.error(f'PostgreSQL 啟動失敗（{database_stage}）：{postgres_startup_error(exc)}。')
         parser.error('無法連線或初始化資料庫，請確認資料庫連線設定、連線權限及服務狀態。')
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.connect_db, server.score_max = connect_db, args.score_max
