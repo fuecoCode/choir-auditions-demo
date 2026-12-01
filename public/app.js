@@ -186,25 +186,43 @@ function judgeLabel(judge) {
 
 function judgeQueueStatus() {
   const eventId = config.event.id;
-  const status = element('p', { className: 'summary', role: 'status' }, '載入目前叫號中…');
-  const format = current => current == null ? '尚未叫號' : number(current) + ' 號';
+  const values = {};
+  const stages = Object.entries({ interview: '面試', audition: '試唱' }).map(([stage, title]) => {
+    const value = element('dd', { className: 'judge-queue-value', textContent: '—' });
+    values[stage] = value;
+    return element('div', { className: 'judge-queue-stage' }, element('dt', {}, title), value);
+  });
+  const notice = element('p', { className: 'judge-queue-notice' }, '載入中…');
+  const strip = element('section', { className: 'judge-queue' },
+    element('h2', {}, '目前叫號'),
+    element('div', { className: 'judge-queue-content', ariaLive: 'polite' },
+      element('dl', { className: 'judge-queue-stages' }, stages), notice));
+  function renderStage(stage, current, available) {
+    const value = values[stage];
+    const called = current != null;
+    const text = called ? number(current) + ' 號' : available ? '尚未叫號' : '—';
+    if (value.textContent !== text) value.textContent = text;
+    value.classList.toggle('is-called', called);
+  }
   async function refresh() {
-    if (!status.isConnected) return;
-    let message;
+    if (!strip.isConnected) return;
+    let message = '';
+    let queue;
     try {
-      const { event, interview, audition } = await api('queue');
-      message = event.id === eventId
-        ? '面試目前叫號 ' + format(interview.current) + '　｜　試唱目前叫號 ' + format(audition.current)
-        : '場次已切換，請更新名單。';
+      const latest = await api('queue');
+      if (latest.event.id === eventId) queue = latest;
+      else message = '場次已切換，請更新名單。';
     } catch {
       message = '暫時無法取得目前叫號。';
     }
-    if (!status.isConnected) return;
-    if (status.textContent !== message) status.textContent = message;
+    if (!strip.isConnected) return;
+    renderStage('interview', queue?.interview.current, Boolean(queue));
+    renderStage('audition', queue?.audition.current, Boolean(queue));
+    if (notice.textContent !== message) notice.textContent = message;
     setTimeout(refresh, 5000);
   }
   queueMicrotask(refresh);
-  return status;
+  return strip;
 }
 
 function showRoster({ judge, applicants }) {
