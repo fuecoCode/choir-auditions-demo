@@ -683,7 +683,7 @@ function questionnaireSettings(fields) {
       for (const { control } of selections) control.disabled = false;
     }
   }, element('p', { className: 'muted' }, '勾選會顯示在問卷上的欄位。設定套用至工作人員、考官與面試者的問卷頁面。'),
-  groups, save);
+  ...groups, save);
   return panel(element('details', {}, summary, form));
 }
 
