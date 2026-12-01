@@ -230,7 +230,7 @@ async function demoFetch(url, options = {}) {
     return reply({ ...status, name: person.name, answers: visibleAnswers(person), supplement: supplements[person.id] ?? '', event });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
-  if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields',
+  if (questionnaire || ['results', 'results-status', 'results-unlock', 'results-lock', 'queue', 'judge-slots', 'questionnaire-fields',
     'queue-control', 'applicant-status'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (!eventMatches) return staleEvent();
@@ -271,16 +271,19 @@ async function demoFetch(url, options = {}) {
       state.questionnaireVisibility = { ...state.questionnaireVisibility, ...changes };
       return save({ ok: true });
     }
-    if (route === 'results-unlock') {
+    if (route === 'results-unlock' && options.method === 'POST') {
       if (payload?.finished !== true) return error('請先確認本場測試已結束。');
       if (payload.password !== 'demo-results') return error('評分總表密碼有誤。', 403);
-      const key = crypto.randomUUID();
-      sessionStorage.setItem('choir-demo-results-token-' + event.id, key);
-      return reply({ token: key });
+      state.resultsUnlocked = true;
+      return save({ resultsUnlocked: true });
     }
+    if (route === 'results-lock' && options.method === 'POST') {
+      delete state.resultsUnlocked;
+      return save({ resultsUnlocked: false });
+    }
+    const resultsUnlocked = state.resultsUnlocked === true;
+    if (route === 'results-status' && options.method !== 'POST') return reply({ resultsUnlocked });
     if (route === 'results') {
-      const key = new Headers(options.headers).get('X-Results-Token');
-      const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token-' + event.id) === key);
       const admissions = state.admissions ?? {};
       if (options.method === 'POST') {
         if (!resultsUnlocked) return error('請重新解鎖評分總表。', 403);

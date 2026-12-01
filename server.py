@@ -30,7 +30,6 @@ LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
 APPLICANT_SESSION_SECONDS = 8 * 60 * 60
-RESULTS_SESSION_SECONDS = 8 * 60 * 60
 FIRST_EVENT = 'default'
 FIRST_EVENT_NAME = '預設場次'
 BASE_SCHEMA = 'choir_auditions'
@@ -761,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
-        if questionnaire or self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
+        if questionnaire or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields',
                          '/api/applicant-status', '/api/queue-control'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
@@ -796,18 +795,23 @@ class Handler(BaseHTTPRequestHandler):
                         raise RequestError('這個考官編號尚未使用。', 404)
                     db.execute('UPDATE judges SET token=? WHERE id=?', ('released:' + secrets.token_urlsafe(32), number))
                 return {'ok': True}
-            if self.path == '/api/results':
-                key = self.headers.get('X-Results-Token', '')
-                with self.server.results_lock:
-                    event_id, expiry = self.server.results_sessions.get(key, (None, 0))
-                    unlocked = event_id == self.event['id'] and expiry > time.monotonic()
-                if self.command == 'GET':
-                    return self.results(db, unlocked)
-                if not unlocked:
-                    raise RequestError('請重新解鎖評分總表。', 403)
-                return self.save_admissions(db, body)
             if route == ('POST', '/api/results-unlock'):
                 return self.unlock_results(body)
+            if route == ('POST', '/api/results-lock'):
+                with self.server.results_lock:
+                    self.server.unlocked_results.discard(self.event['id'])
+                return {'resultsUnlocked': False}
+            if self.path in ('/api/results', '/api/results-status'):
+                with self.server.results_lock:
+                    unlocked = self.event['id'] in self.server.unlocked_results
+                    if route == ('GET', '/api/results-status'):
+                        return {'resultsUnlocked': unlocked}
+                    if route == ('GET', '/api/results'):
+                        return self.results(db, unlocked)
+                    if route == ('POST', '/api/results'):
+                        if not unlocked:
+                            raise RequestError('請重新解鎖評分總表。', 403)
+                        return self.save_admissions(db, body)
             if route == ('POST', '/api/queue'):
                 return self.update_queue(db, body)
             if route == ('GET', '/api/queue-control'):
@@ -1155,14 +1159,9 @@ class Handler(BaseHTTPRequestHandler):
         if body.get('finished') is not True:
             raise RequestError('請先確認本場測試已結束。')
         self.verify_results_password(body.get('password'))
-        key = secrets.token_urlsafe(32)
-        now = time.monotonic()
         with self.server.results_lock:
-            sessions = self.server.results_sessions
-            for expired in [token for token, (_, expiry) in sessions.items() if expiry <= now]:
-                del sessions[expired]
-            sessions[key] = (self.event['id'], now + RESULTS_SESSION_SECONDS)
-        return {'token': key}
+            self.server.unlocked_results.add(self.event['id'])
+        return {'resultsUnlocked': True}
 
     def save_admissions(self, db, body):
         admissions = body.get('admissions')
@@ -1317,7 +1316,7 @@ def main():
         server.staff_limit = LoginAttemptLimit()
         server.results_limit = LoginAttemptLimit()
         server.results_lock = threading.Lock()
-        server.results_sessions = {}
+        server.unlocked_results = set()
         server.results_password = results_password or ('demo-results' if args.demo else secrets.token_urlsafe(18))
         server.judge_password = judge_password or ('demo' if args.demo else secrets.token_urlsafe(18))
         server.admin_key = admin_password or ('demo' if args.demo else secrets.token_urlsafe(18))

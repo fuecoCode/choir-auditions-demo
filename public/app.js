@@ -7,7 +7,7 @@ let staffPassword = '';
 let config;
 let judgeToken = localStorage.getItem('choir-judge') || '';
 let adminKey = '';
-let resultsToken = sessionStorage.getItem('choir-results-token') || '';
+let resultsStatusTimer;
 let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
 let dirty = false;
 let noticeTimer;
@@ -39,7 +39,6 @@ async function api(path, token, body, eventId = config?.event?.id) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (eventId) headers['X-Choir-Event'] = eventId;
-  if (path === 'results' && resultsToken) headers['X-Results-Token'] = resultsToken;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/api/' + path, {
     method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined,
@@ -83,6 +82,7 @@ window.addEventListener('beforeunload', event => {
 });
 
 async function show() {
+  clearTimeout(resultsStatusTimer);
   const request = ++viewRequest;
   if (!access) return showStaffLogin();
   const questionnaire = workspace === 'admin' && location.hash.match(/^#questionnaire\/([1-9][0-9]{0,8})$/);
@@ -102,6 +102,7 @@ async function show() {
       if (request === viewRequest) {
         if (events.activeEvent !== config.event.id) throw new Error('目前場次已切換，請重試。');
         showResults(result, events);
+        watchResultsStatus(request, result.resultsUnlocked, events.activeEvent);
       }
     } else {
       if (!judgeToken) return showJoin();
@@ -143,10 +144,7 @@ function clearStaffSession() {
   staffNav.hidden = true;
   adminKey = '';
   sessionStorage.removeItem(passwordStorageKey);
-  if (workspace === 'admin') {
-    resultsToken = '';
-    sessionStorage.removeItem('choir-results-token');
-  }
+  clearTimeout(resultsStatusTimer);
   showStaffLogin();
 }
 
@@ -589,15 +587,29 @@ function adminSections(sections) {
   return [nav, pages];
 }
 
+function watchResultsStatus(request, unlocked, eventId) {
+  resultsStatusTimer = setTimeout(async () => {
+    if (request !== viewRequest) return;
+    try {
+      const status = await api('results-status', adminKey, undefined, eventId);
+      if (request !== viewRequest) return;
+      if (status.resultsUnlocked !== unlocked) return show();
+    } catch (error) {
+      if (request !== viewRequest) return;
+      if (error.status === 401 || error.status === 409) return show();
+    }
+    watchResultsStatus(request, unlocked, eventId);
+  }, 5000);
+}
+
 function resultsUnlockPanel(title, description) {
   const finished = element('input', { type: 'checkbox', required: true });
   const password = element('input', { type: 'password', required: true, autocomplete: 'off' });
   return panel(element('h2', {}, title + '已鎖定'),
     element('p', { className: 'muted' }, description),
+    element('p', { className: 'muted' }, '解鎖後，本場所有工作人員都可查看評分總表與面談紀錄。'),
     formWith(async () => {
-      const { token } = await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
-      resultsToken = token;
-      sessionStorage.setItem('choir-results-token', token);
+      await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
       await show();
     }, element('label', { className: 'confirmation' }, finished, '我確認本場測試已結束'),
     label('評分總表密碼', password), submit('解鎖' + title)));
@@ -776,8 +788,6 @@ function eventManagement({ events, activeEvent }) {
     if (!selected || selected.id === activeEvent) return;
     if (!confirm('要切換到「' + selected.name + '」嗎？報到、叫號與考官頁會切換到該場。')) return;
     await api('events', adminKey, { action: 'activate', event: selected.id, previous: activeEvent });
-    resultsToken = '';
-    sessionStorage.removeItem('choir-results-token');
     await show();
     notify('已切換至「' + selected.name + '」');
   }, label('使用中的場次', select), submit('切換場次'));
@@ -901,6 +911,16 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   app.replaceChildren(heading('招生管理', resultsUnlocked
     ? '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者' : '共 ' + applicants.length + ' 位應試者'),
     element('div', { className: 'row' }, button('重新整理', () => show()),
+      resultsUnlocked ? button('重新鎖定結果', async () => {
+        if (!confirm('要為本場所有工作人員重新鎖定評分總表和面談紀錄嗎？')) return;
+        try {
+          await api('results-lock', adminKey, {}, events.activeEvent);
+          await show();
+          notify('已鎖定本場的評分總表與面談紀錄');
+        } catch (error) {
+          notify(error.message);
+        }
+      }) : null,
       button('退出管理', clearStaffSession, 'right')),
     ...sections);
 }
