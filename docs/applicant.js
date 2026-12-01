@@ -97,12 +97,12 @@ async function initQuestionnaire() {
     document.querySelector('#applicant-name').textContent = applicant.name;
     const checkIn = document.querySelector('#applicant-check-in');
     const checkInStatus = document.querySelector('#applicant-check-in-status');
-    function showCheckIn(queueNumber) {
-      checkIn.hidden = queueNumber != null;
-      checkInStatus.textContent = queueNumber == null ? '尚未報到' :
+    function showCheckIn(queueNumber, cancelled) {
+      checkIn.hidden = cancelled || queueNumber != null;
+      checkInStatus.textContent = cancelled ? '已取消面試。' : queueNumber == null ? '尚未報到' :
         '已報到，您的叫號號碼是 ' + String(queueNumber).padStart(2, '0') + ' 號。';
     }
-    showCheckIn(applicant.queueNumber);
+    showCheckIn(applicant.queueNumber, applicant.cancelled);
     checkIn.onclick = async () => {
       checkIn.disabled = true;
       checkInStatus.textContent = '報到中…';
@@ -117,9 +117,9 @@ async function initQuestionnaire() {
           return;
         }
         if (!result.ok) throw new Error();
-        const { queueNumber } = await result.json();
-        if (!Number.isInteger(queueNumber) || queueNumber < 1) throw new Error();
-        showCheckIn(queueNumber);
+        const { queueNumber, cancelled } = await result.json();
+        if (!cancelled && (!Number.isInteger(queueNumber) || queueNumber < 1)) throw new Error();
+        showCheckIn(queueNumber, cancelled);
       } catch {
         checkInStatus.textContent = '暫時無法報到，請重試。';
       } finally {

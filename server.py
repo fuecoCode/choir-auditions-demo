@@ -24,6 +24,7 @@ ADMISSION_VOICES = ('Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2')
 NOTES = ['最低音', '最高音', '聲部', '總評', '備註']
 MAX_PHOTO_BYTES = 2_000_000
 QUEUE_STAGES = ('interview', 'audition')
+QUEUE_PREVIEW_LIMIT = 5
 LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
@@ -322,6 +323,12 @@ def initialize(db):
         current INTEGER REFERENCES applicants(id),
         next INTEGER REFERENCES applicants(id)
     );
+    CREATE TABLE IF NOT EXISTS stage_queue_progress(
+        stage TEXT PRIMARY KEY, progress TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cancelled_applicants(
+        applicant INTEGER PRIMARY KEY REFERENCES applicants(id)
+    );
     CREATE TABLE IF NOT EXISTS reviews(
         applicant INTEGER REFERENCES applicants(id), judge INTEGER REFERENCES judges(id),
         scores TEXT NOT NULL, notes TEXT NOT NULL, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -352,6 +359,7 @@ def roster_removal_status(db, applicant=None):
     query = """
         SELECT a.id, a.name, a.answers,
                c.number AS queue_number,
+               EXISTS (SELECT 1 FROM cancelled_applicants WHERE applicant=a.id) AS cancelled,
                EXISTS (SELECT 1 FROM reviews WHERE applicant=a.id) AS scored,
                EXISTS (SELECT 1 FROM interview_notes WHERE applicant=a.id) AS interviewed,
                (EXISTS (SELECT 1 FROM applicant_photos WHERE applicant=a.id)
@@ -363,25 +371,85 @@ def roster_removal_status(db, applicant=None):
     rows = db.execute(query + ' ORDER BY a.id') if applicant is None else db.execute(
         query + ' WHERE a.id=?', (applicant,))
     reasons = {'scored': '已有試唱評分', 'interviewed': '已有面談紀錄', 'photographed': '已有上傳照片',
-               'admitted': '已有錄取紀錄', 'queued': '正在叫號或候位'}
+               'admitted': '已有錄取紀錄', 'queued': '正在叫號或候位', 'cancelled': '已取消面試'}
     return [{
         'id': row['id'],
         'name': row['name'],
         'queueNumber': row['queue_number'],
+        'cancelled': bool(row['cancelled']),
         'removalRevision': hashlib.sha256(json.dumps([row['name'], row['answers']]).encode()).hexdigest(),
         'removalReasons': (['已報到'] if row['queue_number'] is not None else [])
                           + [message for field, message in reasons.items() if row[field]],
     } for row in rows]
 
 
+def queue_people(db):
+    return {row['id']: dict(row) for row in db.execute(
+        'SELECT a.id, a.name, c.number FROM applicant_checkins c JOIN applicants a ON a.id=c.applicant '
+        'WHERE NOT EXISTS (SELECT 1 FROM cancelled_applicants WHERE applicant=a.id) ORDER BY c.number')}
+
+
+def stage_queue_states(db):
+    saved = {row['stage']: row for row in db.execute(
+        'SELECT q.stage, q.current, p.progress FROM stage_queues q '
+        'LEFT JOIN stage_queue_progress p ON p.stage=q.stage')}
+    return {stage: (saved[stage]['current'], json.loads(saved[stage]['progress']))
+            if stage in saved and saved[stage]['progress'] is not None
+            else (saved[stage]['current'] if stage in saved else None,
+                  {'revision': 0, 'calls': 0, 'completed': [], 'skipped': {}})
+            for stage in QUEUE_STAGES}
+
+
+def queue_next(people, current, progress):
+    skipped, completed = progress['skipped'], set(progress['completed'])
+    ready = [(skipped[str(number)], person['number'], number) for number, person in people.items()
+             if number != current and skipped.get(str(number)) is not None
+             and skipped[str(number)] <= progress['calls']]
+    if ready:
+        return min(ready)[2]
+    return next((number for number in people
+                 if number != current and number not in completed and str(number) not in skipped), None)
+
+
+def queue_preview(people, current, progress):
+    candidates = people.copy()
+    projected = progress.copy()
+    waiting = []
+    for _ in range(QUEUE_PREVIEW_LIMIT):
+        upcoming = queue_next(candidates, current, projected)
+        if upcoming is None:
+            break
+        waiting.append(candidates.pop(upcoming))
+        projected['calls'] += 1
+    return waiting
+
+
+def save_stage_queue(db, stage, current, progress):
+    progress['revision'] += 1
+    db.execute('INSERT INTO stage_queues VALUES (?, ?, NULL) '
+               'ON CONFLICT(stage) DO UPDATE SET current=excluded.current, next=NULL', (stage, current))
+    db.execute('INSERT INTO stage_queue_progress VALUES (?, ?) '
+               'ON CONFLICT(stage) DO UPDATE SET progress=excluded.progress', (stage, json.dumps(progress)))
+
+
 def queue_status(db, *, public=False):
-    queues = {stage: {'current': None, 'next': None} for stage in QUEUE_STAGES}
-    query = ('SELECT q.stage, c.number AS current, n.number AS next FROM stage_queues q '
-             'LEFT JOIN applicant_checkins c ON c.applicant=q.current '
-             'LEFT JOIN applicant_checkins n ON n.applicant=q.next') if public else (
-                 'SELECT stage, current, next FROM stage_queues')
-    for row in db.execute(query):
-        queues[row['stage']] = {'current': row['current'], 'next': row['next']}
+    people = queue_people(db)
+    queues = {}
+    for stage, (current, progress) in stage_queue_states(db).items():
+        waiting = queue_preview(people, current, progress)
+        upcoming = waiting[0] if waiting else None
+        current_person = people.get(current)
+        if public:
+            queues[stage] = {'current': current_person['number'] if current_person else None,
+                             'next': upcoming['number'] if upcoming else None,
+                             'waiting': [person['number'] for person in waiting]}
+        else:
+            queues[stage] = {
+                'current': current_person, 'next': upcoming, 'waiting': waiting, 'revision': progress['revision'],
+                'skipped': [dict(person, remaining=None if progress['skipped'][str(number)] is None else
+                                 max(0, progress['skipped'][str(number)] - progress['calls']))
+                            for number, person in people.items() if str(number) in progress['skipped']],
+            }
     return queues
 
 
@@ -489,6 +557,7 @@ class Handler(BaseHTTPRequestHandler):
                               for i in range(1, judge_count(db, stage) + 1)],
                     'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo}
         if route == ('GET', '/api/queue'):
+            db.execute('BEGIN')
             return queue_status(db, public=True)
         if route == ('POST', '/api/staff-access'):
             if not self.server.staff_limit.allow(self.client_address[0]):
@@ -520,11 +589,12 @@ class Handler(BaseHTTPRequestHandler):
                         checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?',
                                              (number,)).fetchone()
                         queue_number = checkin['number'] if checkin else None
+                        cancelled = self.applicant_cancelled(db, number)
                         if self.path == '/api/applicant-session':
-                            return {'id': record['id'], 'queueNumber': queue_number}
+                            return {'id': record['id'], 'queueNumber': queue_number, 'cancelled': cancelled}
                         return {**visible_questionnaire(record, questionnaire_visibility(db),
                                                         self.server.applicant_fields),
-                                'queueNumber': queue_number}
+                                'queueNumber': queue_number, 'cancelled': cancelled}
             raise RequestError('請重新登入面試者專區。', 401)
         if route == ('POST', '/api/applicant-logout'):
             with self.server.applicant_session_lock:
@@ -563,7 +633,8 @@ class Handler(BaseHTTPRequestHandler):
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
         if questionnaire or self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
-                         '/api/judge-slots', '/api/roster-remove', '/api/questionnaire-fields'):
+                         '/api/judge-slots', '/api/roster-remove', '/api/questionnaire-fields',
+                         '/api/applicant-status', '/api/queue-control'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             if questionnaire and self.command == 'GET':
@@ -610,6 +681,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.unlock_results(body)
             if route == ('POST', '/api/queue'):
                 return self.update_queue(db, body)
+            if route == ('GET', '/api/queue-control'):
+                db.execute('BEGIN')
+                return queue_status(db)
+            if route == ('POST', '/api/applicant-status'):
+                return self.update_applicant_status(db, body)
             if route == ('POST', '/api/judge-slots'):
                 return self.update_judge_slots(db, body.get('count'), body.get('stage', 'audition'))
             raise RequestError('操作有誤。', 400)
@@ -640,7 +716,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('GET', '/api/roster'):
             db.execute('BEGIN')
             roster = [dict(row) for row in db.execute(
-                'SELECT a.*, c.number AS "queueNumber" FROM applicants a '
+                'SELECT a.*, c.number AS "queueNumber", '
+                'EXISTS (SELECT 1 FROM cancelled_applicants WHERE applicant=a.id) AS cancelled FROM applicants a '
                 'LEFT JOIN applicant_checkins c ON c.applicant=a.id ORDER BY a.id')]
             if interview:
                 reviews = {row['applicant']: {'note': row['note']} for row in db.execute(
@@ -653,6 +730,7 @@ class Handler(BaseHTTPRequestHandler):
             visibility = questionnaire_visibility(db)
             for applicant in roster:
                 applicant.update(visible_questionnaire(applicant, visibility))
+                applicant['cancelled'] = bool(applicant['cancelled'])
                 applicant['review'] = reviews.get(applicant['id'])
             return {'judge': {**judge_slot(judge), 'goldenApplicant': golden['applicant'] if golden else None},
                     'applicants': roster}
@@ -821,6 +899,8 @@ class Handler(BaseHTTPRequestHandler):
                     or applicant_phone(record['answers']) != phone):
                 raise RequestError('請重新登入面試者專區。', 401)
             checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
+            if self.applicant_cancelled(db, number):
+                return {'cancelled': True, 'queueNumber': checkin['number'] if checkin else None}
             if checkin:
                 return {'queueNumber': checkin['number']}
             next_number = db.execute(
@@ -829,29 +909,58 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('INSERT INTO applicant_checkins(applicant, number) VALUES (?, ?)', (number, next_number))
         return {'queueNumber': next_number}
 
-    def update_queue(self, db, body):
-        stage = body.get('stage')
-        if stage not in QUEUE_STAGES:
-            raise RequestError('請選擇面試或試唱。')
-        if 'current' not in body or 'next' not in body:
-            raise RequestError('請提供目前與下一個號碼。')
-        current, upcoming = body['current'], body['next']
-        numbers = [value for value in (current, upcoming) if value is not None]
-        if any(type(value) is not int or not 1 <= value <= 999_999_999 for value in numbers):
-            raise RequestError('請選擇有效的應試編號。')
-        if current is not None and current == upcoming:
-            raise RequestError('目前與下一個號碼須不同。')
+    def applicant_cancelled(self, db, number):
+        return db.execute('SELECT 1 FROM cancelled_applicants WHERE applicant=?', (number,)).fetchone() is not None
+
+    def update_applicant_status(self, db, body):
+        number, cancelled = body.get('applicant'), body.get('cancelled')
+        if type(number) is not int or not 1 <= number <= 999_999_999 or type(cancelled) is not bool:
+            raise RequestError('請提供有效的應試者及狀態。')
         with db:
             db.execute('BEGIN IMMEDIATE')
-            for value in numbers:
-                if not db.execute('SELECT 1 FROM applicants WHERE id=?', (value,)).fetchone():
-                    raise RequestError('名單中找不到這位應試者。', 404)
-                if not db.execute('SELECT 1 FROM applicant_checkins WHERE applicant=?', (value,)).fetchone():
-                    raise RequestError(f'{value} 號尚未報到，無法加入叫號。', 409)
-            db.execute('INSERT INTO stage_queues VALUES (?, ?, ?) '
-                       'ON CONFLICT(stage) DO UPDATE SET current=excluded.current, next=excluded.next',
-                       (stage, current, upcoming))
-        return {'current': current, 'next': upcoming}
+            if not db.execute('SELECT 1 FROM applicants WHERE id=?', (number,)).fetchone():
+                raise RequestError('名單中找不到這位應試者。', 404)
+            if cancelled:
+                db.execute('INSERT INTO cancelled_applicants VALUES (?) ON CONFLICT DO NOTHING', (number,))
+                for stage, (current, progress) in stage_queue_states(db).items():
+                    if current == number:
+                        save_stage_queue(db, stage, None, progress)
+            else:
+                db.execute('DELETE FROM cancelled_applicants WHERE applicant=?', (number,))
+        return {'cancelled': cancelled}
+
+    def update_queue(self, db, body):
+        stage, action = body.get('stage'), body.get('action')
+        if stage not in QUEUE_STAGES:
+            raise RequestError('請選擇面試或試唱。')
+        if action not in ('advance', 'skip', 'return') or type(body.get('revision')) is not int:
+            raise RequestError('請提供有效的叫號操作。')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            people = queue_people(db)
+            current, progress = stage_queue_states(db)[stage]
+            if progress['revision'] != body['revision']:
+                raise RequestError('叫號進度已更新，請確認目前號碼後再操作。', 409)
+            skipped = progress['skipped']
+            if action == 'return':
+                number = body.get('applicant')
+                if type(number) is not int or number not in people or str(number) not in skipped or skipped[str(number)] is not None:
+                    raise RequestError('這位應試者目前無須確認回場。', 409)
+                skipped[str(number)] = progress['calls'] + 2
+            else:
+                upcoming = queue_next(people, current, progress)
+                if action == 'skip':
+                    if current not in people:
+                        raise RequestError('目前沒有可過號的應試者。', 409)
+                    skipped[str(current)] = None
+                elif current in people:
+                    progress['completed'].append(current)
+                current = upcoming
+                if current is not None:
+                    skipped.pop(str(current), None)
+                    progress['calls'] += 1
+            save_stage_queue(db, stage, current, progress)
+            return queue_status(db)
 
     def remove_from_roster(self, db, selected):
         if not isinstance(selected, list) or not selected:

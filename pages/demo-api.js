@@ -42,6 +42,50 @@ async function demoFetch(url, options = {}) {
   }
   const checkins = state.checkins ?? seed.state.checkins;
   const queueNumber = id => checkins[id] ?? null;
+  const cancelled = id => state.cancelledApplicants?.[id] === true;
+  const stages = ['interview', 'audition'];
+  const queuePreviewLimit = 5;
+  const stageQueue = stage => {
+    const { current = null, revision = 0, calls = 0, completed = [], skipped = {} } = state.queues[stage] ?? {};
+    return { current, revision, calls, completed, skipped };
+  };
+  const waitingPeople = () => seed.applicants.filter(({ id }) => queueNumber(id) != null && !cancelled(id))
+    .map(({ id, name }) => ({ id, name, number: queueNumber(id) })).sort((a, b) => a.number - b.number);
+  const nextPerson = (people, { current, calls, completed, skipped }) => {
+    const ready = people.filter(({ id }) => id !== current && skipped[id] != null && skipped[id] <= calls)
+      .sort((a, b) => skipped[a.id] - skipped[b.id] || a.number - b.number);
+    return ready[0] ?? people.find(({ id }) => id !== current && !completed.includes(id) && !Object.hasOwn(skipped, id));
+  };
+  function queuePreview(people, queue) {
+    let candidates = people;
+    const projected = { ...queue };
+    const waiting = [];
+    while (waiting.length < queuePreviewLimit) {
+      const next = nextPerson(candidates, projected);
+      if (!next) break;
+      waiting.push(next);
+      candidates = candidates.filter(person => person.id !== next.id);
+      projected.calls++;
+    }
+    return waiting;
+  }
+  function queueStatus(publicView = false) {
+    const people = waitingPeople();
+    return Object.fromEntries(stages.map(stage => {
+      const queue = stageQueue(stage);
+      const current = people.find(({ id }) => id === queue.current) ?? null;
+      const waiting = queuePreview(people, queue);
+      const next = waiting[0] ?? null;
+      return [stage, publicView ? {
+        current: current?.number ?? null, next: next?.number ?? null, waiting: waiting.map(person => person.number),
+      } : {
+        current, next, waiting, revision: queue.revision,
+        skipped: people.filter(({ id }) => Object.hasOwn(queue.skipped, id)).map(person => ({
+          ...person, remaining: queue.skipped[person.id] == null ? null : Math.max(0, queue.skipped[person.id] - queue.calls),
+        })),
+      }];
+    }));
+  }
   const judgeCount = state.judgeCount ?? 3;
   const interviewCount = state.interviewCount ?? 0;
   const slots = [['audition', judgeCount], ['interview', interviewCount]].flatMap(([stage, count]) =>
@@ -59,7 +103,7 @@ async function demoFetch(url, options = {}) {
     });
     const means = reviews.length ? seed.items.map((_, i) =>
       reviews.reduce((sum, review) => sum + review.scores[i], 0) / reviews.length) : null;
-    return { id: person.id, name: person.name, queueNumber: queueNumber(person.id), reviews, means,
+    return { id: person.id, name: person.name, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id), reviews, means,
       total: means?.reduce((sum, value) => sum + value, 0) ?? null };
   };
 
@@ -79,9 +123,7 @@ async function demoFetch(url, options = {}) {
     state.judges[key] = payload.name.trim();
     return save({ token: 'staff-judge-' + key });
   }
-  if (route === 'queue' && !payload) return reply(Object.fromEntries(
-    Object.entries(state.queues).map(([stage, queue]) =>
-      [stage, { current: queueNumber(queue.current), next: queueNumber(queue.next) }])));
+  if (route === 'queue' && options.method !== 'POST') return reply(queueStatus(true));
   if (route === 'applicant' && payload) {
     const matchName = value => value.trim().normalize('NFKC').toLowerCase();
     const phone = value => String(value ?? '').normalize('NFKC').replace(/[\s()-]/g, '').replace(/^\+8860?/, '0');
@@ -113,17 +155,37 @@ async function demoFetch(url, options = {}) {
       return photoResponse(state.submittedPhotos?.[person.id]);
     }
     if (route === 'applicant-check-in' && options.method === 'POST') {
+      if (cancelled(person.id)) return reply({ cancelled: true, queueNumber: queueNumber(person.id) });
       if (queueNumber(person.id) != null) return reply({ queueNumber: queueNumber(person.id) });
       const assigned = Math.max(0, ...Object.values(checkins)) + 1;
       state.checkins = { ...checkins, [person.id]: assigned };
       return save({ queueNumber: assigned });
     }
-    if (route === 'applicant-session') return reply({ id: person.id, queueNumber: queueNumber(person.id) });
-    return reply({ id: person.id, name: person.name, answers: visibleAnswers(person), queueNumber: queueNumber(person.id) });
+    const status = { id: person.id, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id) };
+    if (route === 'applicant-session') return reply(status);
+    return reply({ ...status, name: person.name, answers: visibleAnswers(person) });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
-  if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields'].includes(route)) {
+  if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields',
+    'queue-control', 'applicant-status'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (route === 'queue-control' && options.method !== 'POST') return reply(queueStatus());
+    if (route === 'applicant-status' && options.method === 'POST') {
+      const { applicant, cancelled: isCancelled } = payload ?? {};
+      if (!Number.isInteger(applicant) || typeof isCancelled !== 'boolean') return error('請提供有效的應試者及狀態。');
+      if (!seed.applicants.some(({ id }) => id === applicant)) return error('名單中找不到這位應試者。', 404);
+      state.cancelledApplicants ??= {};
+      if (isCancelled) {
+        state.cancelledApplicants[applicant] = true;
+        for (const stage of stages) {
+          const queue = stageQueue(stage);
+          if (queue.current === applicant) {
+            state.queues[stage] = { ...queue, current: null, revision: queue.revision + 1 };
+          }
+        }
+      } else delete state.cancelledApplicants[applicant];
+      return save({ cancelled: isCancelled });
+    }
     if (questionnaire) {
       if (options.method === 'POST') return error('操作有誤。');
       if (questionnaire[2]) return photoResponse(state.photos[questionnaire[1]] ?? state.submittedPhotos?.[questionnaire[1]]);
@@ -170,8 +232,8 @@ async function demoFetch(url, options = {}) {
         return save({ admissions: selected });
       }
       const applicants = resultsUnlocked ? seed.applicants.map(summarize)
-        : seed.applicants.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id) }));
-      return reply({ judges, applicants, queues: state.queues, judgeCount, interviewCount, interviewNotes, resultsUnlocked,
+        : seed.applicants.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
+      return reply({ judges, applicants, queues: queueStatus(), judgeCount, interviewCount, interviewNotes, resultsUnlocked,
         questionnaireFields: questionnaireFields(),
         ...(resultsUnlocked ? { admissions } : {}) });
     }
@@ -191,16 +253,36 @@ async function demoFetch(url, options = {}) {
       else state.judgeCount = count;
       return save({ count });
     }
-    const queue = state.queues[payload.stage];
-    if (!queue) return error('請選擇關卡。');
-    if (payload.current != null && payload.current === payload.next) return error('目前與下一個號碼須不同。');
-    for (const id of [payload.current, payload.next]) {
-      if (id == null) continue;
-      if (!seed.applicants.some(person => person.id === id)) return error('名單中找不到這位應試者。', 404);
-      if (queueNumber(id) == null) return error('這位應試者尚未報到，無法加入叫號。', 409);
+    if (route !== 'queue' || options.method !== 'POST') return error('操作有誤。');
+    const { stage, action, applicant, revision } = payload ?? {};
+    if (!stages.includes(stage)) return error('請選擇面試或試唱。');
+    if (!['advance', 'skip', 'return'].includes(action) || !Number.isInteger(revision)) {
+      return error('請提供有效的叫號操作。');
     }
-    state.queues[payload.stage] = { current: payload.current, next: payload.next };
-    return save(state.queues[payload.stage]);
+    const queue = stageQueue(stage);
+    if (queue.revision !== revision) return error('叫號進度已更新，請確認目前號碼後再操作。', 409);
+    const people = waitingPeople();
+    if (action === 'return') {
+      if (!people.some(({ id }) => id === applicant) || queue.skipped[applicant] !== null) {
+        return error('這位應試者目前無須確認回場。', 409);
+      }
+      queue.skipped[applicant] = queue.calls + 2;
+    } else {
+      const current = people.find(({ id }) => id === queue.current);
+      const next = nextPerson(people, queue);
+      if (action === 'skip') {
+        if (!current) return error('目前沒有可過號的應試者。', 409);
+        queue.skipped[current.id] = null;
+      } else if (current) queue.completed.push(current.id);
+      queue.current = next?.id ?? null;
+      if (next) {
+        delete queue.skipped[next.id];
+        queue.calls++;
+      }
+    }
+    queue.revision++;
+    state.queues[stage] = queue;
+    return save(queueStatus());
   }
   const judge = judges.find(person => token === 'staff-judge-' + judgeKey(person));
   if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
@@ -218,7 +300,7 @@ async function demoFetch(url, options = {}) {
     applicants: seed.applicants.map(person => {
       const key = person.id + ':' + judge.id;
       const note = state.interviewNotes?.[key]?.note;
-      return { ...person, answers: visibleAnswers(person), queueNumber: queueNumber(person.id),
+      return { ...person, answers: visibleAnswers(person), queueNumber: queueNumber(person.id), cancelled: cancelled(person.id),
         review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
     }),
   });

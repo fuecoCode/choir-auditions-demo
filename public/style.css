@@ -83,17 +83,21 @@ th { background: #eaf1eb; }
 .queue-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .queue-stage { padding: .9rem; border: 1px solid var(--line); border-radius: .75rem; }
 .queue-stage h3 { margin-top: 0; }
-.queue-stage form { margin-bottom: .5rem; }
+.queue-skipped { list-style: none; padding: 0; }
+.queue-skipped li { justify-content: space-between; margin-block: .5rem; }
+.queue-order { padding-inline-start: 1.7rem; }
+.queue-order li { margin-block: .35rem; overflow-wrap: anywhere; }
 .queue-card { margin: 0; }
-.queue-card .queue-grid { gap: .5rem; }
 .queue-card dt { margin-top: 0; }
+.queue-waiting { display: flex; flex-wrap: wrap; gap: .4rem; list-style: none; padding: 0; }
+.queue-waiting[hidden] { display: none; }
+.queue-waiting li { background: #e8f2eb; border-radius: .45rem; padding: .3rem .55rem; font-weight: 700; }
 .queue-number { font-size: clamp(1.35rem, 4vw, 2.35rem); line-height: 1.2; font-weight: 750; color: var(--green); overflow-wrap: anywhere; }
 .queue-note { background: #e8f2eb; border-radius: .65rem; padding: .65rem; margin: .85rem 0 0; font-weight: 700; }
 #queue-status { margin-top: 1rem; }
 #number-form { max-width: 21rem; }
 @media (max-width: 620px) {
   .queue-grid { grid-template-columns: 1fr; gap: .7rem; }
-  .queue-card .queue-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 #applicant-form[hidden] { display: none; }

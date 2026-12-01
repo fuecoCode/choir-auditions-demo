@@ -192,11 +192,11 @@ function showRoster({ judge, applicants }) {
     const query = search.value.trim().toLowerCase();
     const matches = ordered.filter(person =>
       ((person.queueNumber != null && number(person.queueNumber).includes(query)) || person.name.toLowerCase().includes(query)) &&
-      (filter.value === 'all' || Boolean(person.review) === (filter.value === 'done')));
+      (filter.value === 'all' || (filter.value === 'done' ? Boolean(person.review) : !person.review && !person.cancelled)));
     list.replaceChildren(...matches.map(person => {
       const item = button('', () => showReview(judge, person, goldenPerson), 'person');
       item.append(element('span', {}, queueLabel(person)), element('span', {}, person.name),
-        element('span', { className: 'status' }, judge.goldenApplicant === person.id ? '★ Golden' :
+        element('span', { className: 'status' }, person.cancelled ? '已取消面試' : judge.goldenApplicant === person.id ? '★ Golden' :
           person.review ? done : pending));
       return item;
     }));
@@ -389,46 +389,83 @@ function download(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function queueControls(applicants, queues) {
+function queueControls(queues) {
   const queueLink = element('a', { href: '/queue', target: '_blank', rel: 'noopener', className: 'right' }, '開啟應試者叫號頁');
   const heading = element('div', { className: 'row' }, element('h2', {}, '現場叫號'), queueLink);
-  if (!applicants.length) return panel(heading, element('p', {}, '匯入應試名單後即可叫號。'));
+  const status = element('p', { role: 'status', className: 'muted' });
+  const grid = element('div', { className: 'queue-grid' });
+  const controls = panel(heading, status, grid);
+  const format = person => person ? number(person.number) + ' 號 · ' + person.name : '—';
+  let busy = false;
+  let polling = false;
+  let operation = 0;
 
-  const people = new Map(applicants.map(person => [person.id, person]));
-  const checkedIn = applicants.filter(person => person.queueNumber != null)
-    .sort((a, b) => a.queueNumber - b.queueNumber);
-  function applicantSelect(placeholder, value) {
-    const existing = people.get(value);
-    const select = element('select', {}, option('', placeholder),
-      existing && existing.queueNumber == null ? option(existing.id, existing.name + '（尚未報到）', true) : null,
-      checkedIn.map(person => option(person.id, queueLabel(person) + ' · ' + person.name)));
-    select.value = value ?? '';
-    return select;
+  async function change(stage, action, applicant) {
+    const revision = queues[stage].revision;
+    busy = true;
+    operation++;
+    render();
+    try {
+      queues = await api('queue', adminKey, { stage, action, applicant, revision });
+      status.textContent = '';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      busy = false;
+      render();
+    }
   }
 
   function stageControls(stage, title) {
     const queue = queues[stage];
-    const current = applicantSelect('尚未叫號', queue.current);
-    const upcoming = applicantSelect('尚未安排', queue.next);
-    const display = element('p', { className: 'summary', role: 'status' });
-    const format = value => value == null ? '—' : queueLabel(people.get(value));
-    function render(status) {
-      display.textContent = '目前 ' + format(status.current) + '　下一個 ' + format(status.next);
-    }
-    render(queue);
-    return element('section', { className: 'queue-stage' }, element('h3', {}, title), display, formWith(async () => {
-      const result = await api('queue', adminKey, {
-        stage, current: current.value ? Number(current.value) : null,
-        next: upcoming.value ? Number(upcoming.value) : null,
-      });
-      render(result);
-      notify(title + '叫號已更新');
-    }, label('目前號碼', current), label('下一個號碼', upcoming), submit('更新' + title + '叫號')));
+    const waiting = queue.waiting;
+    const advance = button('下一位', () => change(stage, 'advance'), 'primary');
+    const skip = button('過號', () => change(stage, 'skip'));
+    advance.disabled = busy || (!queue.current && !queue.next);
+    skip.disabled = busy || !queue.current;
+    const skipped = queue.skipped.map(person => {
+      const returned = button('確認回場', () => change(stage, 'return', person.id));
+      returned.disabled = busy;
+      return element('li', { className: 'row' }, element('span', {}, format(person)),
+        person.remaining == null ? returned : element('span', { className: 'muted' },
+          person.remaining ? '還需等 ' + person.remaining + ' 位' : '等候叫號'));
+    });
+    return element('section', { className: 'queue-stage' }, element('h3', {}, title),
+      element('p', { className: 'summary' }, '目前 ' + format(queue.current)),
+      element('div', { className: 'row' }, advance, skip),
+      element('h4', {}, '預計候位順序'),
+      waiting.length ? element('ol', { className: 'queue-order' }, waiting.map(person => element('li', {}, format(person))))
+        : element('p', { className: 'muted' }, '目前沒有候位人員。'),
+      skipped.length ? element('h4', {}, '過號名單') : null,
+      skipped.length ? element('ul', { className: 'queue-skipped' }, skipped) : null);
   }
 
-  return panel(heading,
-    checkedIn.length ? null : element('p', { className: 'muted' }, '目前沒有已報到的應試者。請重新整理取得最新狀態。'),
-    element('div', { className: 'queue-grid' }, stageControls('interview', '面試'), stageControls('audition', '試唱')));
+  function render() {
+    grid.replaceChildren(stageControls('interview', '面試'), stageControls('audition', '試唱'));
+  }
+
+  const timer = setInterval(async () => {
+    if (!controls.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    if (busy || polling || controls.closest('[hidden]')) return;
+    polling = true;
+    const previousOperation = operation;
+    try {
+      const latest = await api('queue-control', adminKey);
+      if (previousOperation === operation && JSON.stringify(latest) !== JSON.stringify(queues)) {
+        queues = latest;
+        render();
+      }
+    } catch {
+      if (previousOperation === operation) status.textContent = '暫時無法更新叫號資訊，正在重試。';
+    } finally {
+      polling = false;
+    }
+  }, 3000);
+  render();
+  return controls;
 }
 
 function judgeSlotControls(stage, judgeCount) {
@@ -595,9 +632,26 @@ function applicantRosterPanel(applicants) {
   const title = element('h2', {}, '應試名單');
   if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
 
-  const headers = ['報名編號', '稱呼', '報到狀態', '叫號號碼'];
-  const rows = applicants.map(person => [number(person.id), questionnaireLink(person.id, person.name),
-    person.queueNumber == null ? '尚未報到' : '已報到', person.queueNumber == null ? '—' : number(person.queueNumber)]);
+  const headers = ['報名編號', '稱呼', '報到狀態', '叫號號碼', '面試狀態'];
+  const rows = applicants.map(person => {
+    const action = person.cancelled ? '恢復面試' : '取消面試';
+    const change = button(action, async () => {
+      if (!confirm('確定要為「' + person.name + '」' + action + '？')) return;
+      change.disabled = true;
+      try {
+        await api('applicant-status', adminKey, { applicant: person.id, cancelled: !person.cancelled });
+        await show();
+        notify(person.name + '已' + (person.cancelled ? '恢復面試' : '取消面試'));
+      } catch (error) {
+        notify(error.message);
+        change.disabled = false;
+      }
+    });
+    change.setAttribute('aria-label', person.name + ' · ' + action);
+    return [number(person.id), questionnaireLink(person.id, person.name),
+      person.queueNumber == null ? '尚未報到' : '已報到', person.queueNumber == null ? '—' : number(person.queueNumber),
+      element('div', { className: 'row' }, person.cancelled ? '已取消面試' : '可面試', change)];
+  });
   if (config.staticDemo || applicants.some(person => !person.removalRevision)) {
     return panel(title, dataTable(headers, rows));
   }
@@ -784,7 +838,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
       : [resultsUnlockPanel()])],
     ['interview', '面談紀錄', interviewNotesPanel(interviewJudges, applicants, interviewNotes)],
-    ['queue', '現場叫號', queueControls(applicants, queues)],
+    ['queue', '現場叫號', queueControls(queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
       applicantRosterPanel(applicants)],
     ['judges', '考官管理', judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),

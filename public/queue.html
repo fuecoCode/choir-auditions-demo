@@ -34,18 +34,22 @@
     <div class="queue-grid" aria-live="polite">
       <section class="panel queue-card">
         <h2>面試</h2>
-        <dl class="queue-grid">
+        <dl>
           <div><dt>目前號碼</dt><dd id="interview-current" class="queue-number">—</dd></div>
-          <div><dt>下一個號碼</dt><dd id="interview-next" class="queue-number">—</dd></div>
         </dl>
+        <h3>預計候位順序</h3>
+        <ol id="interview-waiting" class="queue-waiting" role="list" hidden></ol>
+        <p id="interview-empty" class="muted">—</p>
         <p id="interview-note" class="queue-note" hidden></p>
       </section>
       <section class="panel queue-card">
         <h2>試唱</h2>
-        <dl class="queue-grid">
+        <dl>
           <div><dt>目前號碼</dt><dd id="audition-current" class="queue-number">—</dd></div>
-          <div><dt>下一個號碼</dt><dd id="audition-next" class="queue-number">—</dd></div>
         </dl>
+        <h3>預計候位順序</h3>
+        <ol id="audition-waiting" class="queue-waiting" role="list" hidden></ol>
+        <p id="audition-empty" class="muted">—</p>
         <p id="audition-note" class="queue-note" hidden></p>
       </section>
     </div>

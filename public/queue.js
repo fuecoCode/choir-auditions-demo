@@ -7,6 +7,7 @@ const stages = ['interview', 'audition'];
 let snapshot = null;
 let polling = false;
 let own = null;
+let cancelled = false;
 if (applicantQueue) {
   numberEditor.hidden = true;
   document.querySelector('#queue-current-link').href = location.pathname;
@@ -27,16 +28,36 @@ function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }
 
+function renderWaiting(stage, queue, waiting) {
+  const list = document.getElementById(stage + '-waiting');
+  const empty = document.getElementById(stage + '-empty');
+  const key = waiting.join(',');
+  if (list.dataset.numbers !== key) {
+    list.replaceChildren(...waiting.map(number => {
+      const item = document.createElement('li');
+      item.textContent = format(number);
+      return item;
+    }));
+    list.dataset.numbers = key;
+  }
+  list.hidden = !waiting.length;
+  empty.hidden = Boolean(waiting.length);
+  setText(empty, queue ? '目前沒有候位人員。' : '—');
+}
+
 function render() {
-  setText(numberDisplay, format(own, applicantQueue ? '尚未報到' : '—'));
+  setText(numberDisplay, cancelled ? '已取消面試' : format(own, applicantQueue ? '尚未報到' : '—'));
   for (const stage of stages) {
     const queue = snapshot?.[stage];
     setText(document.getElementById(stage + '-current'), format(queue?.current, queue ? '尚未叫號' : '—'));
-    setText(document.getElementById(stage + '-next'), format(queue?.next, queue ? '尚未安排' : '—'));
+    const waiting = queue?.waiting ?? (queue?.next != null ? [queue.next] : []);
+    renderWaiting(stage, queue, waiting);
+    const position = waiting.indexOf(own) + 1;
     const note = document.getElementById(stage + '-note');
-    const text = own == null || !queue ? '' :
+    const text = cancelled || own == null || !queue ? '' :
       queue.current === own ? '輪到您了，請前往' + (stage === 'interview' ? '面試' : '試唱') + '區。' :
-      queue.next === own ? '下一位是您，請準備。' : '';
+      position === 1 ? '下一位是您，請準備。' :
+      position ? '您目前預計排在第 ' + position + ' 位。' : '';
     note.hidden = !text;
     setText(note, text);
   }
@@ -64,7 +85,7 @@ document.querySelector('#number-form').onsubmit = event => {
   render();
 };
 
-async function useApplicantSession() {
+async function useApplicantSession(signal) {
   const login = document.querySelector('#queue-login-link').href;
   try {
     const token = sessionStorage.getItem('choir-applicant-session');
@@ -73,7 +94,7 @@ async function useApplicantSession() {
       return false;
     }
     const response = await fetch('/api/applicant-session', {
-      headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal,
     });
     if (response.status === 401) {
       sessionStorage.removeItem('choir-applicant-session');
@@ -81,8 +102,9 @@ async function useApplicantSession() {
       return false;
     }
     if (!response.ok) throw new Error();
-    const { queueNumber } = await response.json();
+    const { queueNumber, cancelled: isCancelled } = await response.json();
     own = queueNumber ?? null;
+    cancelled = Boolean(isCancelled);
     return true;
   } catch {
     setText(statusDisplay, '暫時無法確認登入狀態，請重新整理再試。');
@@ -96,6 +118,7 @@ async function refresh() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 4500);
   try {
+    if (applicantQueue && !await useApplicantSession(controller.signal)) return;
     const response = await fetch('/api/queue', { signal: controller.signal });
     if (!response.ok) throw new Error();
     snapshot = await response.json();
@@ -109,8 +132,7 @@ async function refresh() {
   }
 }
 
-async function startQueue() {
-  if (applicantQueue && !await useApplicantSession()) return;
+function startQueue() {
   render();
   refresh();
   setInterval(refresh, 5000);
