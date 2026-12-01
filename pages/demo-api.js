@@ -84,6 +84,7 @@ async function demoFetch(url, options = {}) {
   const checkins = state.checkins ?? seed.state.checkins;
   const queueNumber = id => checkins[id] ?? null;
   const cancelled = id => state.cancelledApplicants?.[id] === true;
+  const supplements = state.questionnaireSupplements ?? {};
   const stages = ['interview', 'audition'];
   const queuePreviewLimit = 5;
   const stageQueue = stage => {
@@ -184,7 +185,7 @@ async function demoFetch(url, options = {}) {
     sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id, event: event.id }));
     return reply({ id, token: applicantToken });
   }
-  if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo', 'applicant-check-in'].includes(route)) {
+  if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo', 'applicant-check-in', 'applicant-supplement'].includes(route)) {
     const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));
     const person = session?.token === token && (session.event ?? 'default') === event.id &&
       applicantsForEvent.find(applicant => applicant.id === session.id);
@@ -193,6 +194,22 @@ async function demoFetch(url, options = {}) {
       return reply({ ok: true });
     }
     if (!person) return error('請重新登入面試者專區。', 401);
+    if (route === 'applicant-supplement' && options.method === 'POST') {
+      const { supplement, previous } = payload ?? {};
+      if (typeof supplement !== 'string' || Array.from(supplement).length > 2000 || supplement.includes('\0')) {
+        return error('補充說明最多 2,000 字。');
+      }
+      if (typeof previous !== 'string') return error('請重新載入問卷後再儲存。');
+      const content = supplement.trim();
+      const saved = supplements[person.id] ?? '';
+      if (saved !== previous && saved !== content) {
+        return error('補充說明已在其他頁面更新，請重新載入問卷後再儲存。', 409);
+      }
+      if (content) supplements[person.id] = content;
+      else delete supplements[person.id];
+      state.questionnaireSupplements = supplements;
+      return save({ supplement: content });
+    }
     if (route === 'applicant-photo') {
       if (payload) {
         state.submittedPhotos ??= {};
@@ -211,7 +228,7 @@ async function demoFetch(url, options = {}) {
     }
     const status = { id: person.id, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id) };
     if (route === 'applicant-session') return reply({ ...status, event });
-    return reply({ ...status, name: person.name, answers: visibleAnswers(person), event });
+    return reply({ ...status, name: person.name, answers: visibleAnswers(person), supplement: supplements[person.id] ?? '', event });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
   if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields',
@@ -239,7 +256,8 @@ async function demoFetch(url, options = {}) {
       if (options.method === 'POST') return error('操作有誤。');
       if (questionnaire[2]) return photoResponse(state.photos[questionnaire[1]] ?? state.submittedPhotos?.[questionnaire[1]]);
       const person = applicantsForEvent.find(applicant => applicant.id === Number(questionnaire[1]));
-      return person ? reply({ ...person, answers: visibleAnswers(person) }) : error('找不到這位應試者。', 404);
+      return person ? reply({ ...person, answers: visibleAnswers(person), supplement: supplements[person.id] ?? '' })
+        : error('找不到這位應試者。', 404);
     }
     if (route === 'questionnaire-fields' && options.method === 'POST') {
       const changes = payload?.visibility;
@@ -355,11 +373,13 @@ async function demoFetch(url, options = {}) {
     state.queues[stage] = queue;
     return save(queueStatus());
   }
+  if (route === 'judge-live' && !eventMatches) return staleEvent();
   const judge = judges.find(person => {
     const key = judgeKey(person);
     return token === 'staff-judge-' + event.id + ':' + key || (original && token === 'staff-judge-' + key);
   });
   if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
+  if (route === 'judge-live' && options.method !== 'POST') return reply({ ...queueStatus(true), supplements });
   const interview = judge.stage === 'interview';
   const notesPath = route.match(/^interview-notes\/([1-9][0-9]{0,8})$/);
   if (notesPath && options.method !== 'POST') {
@@ -375,6 +395,7 @@ async function demoFetch(url, options = {}) {
       const key = person.id + ':' + judge.id;
       const note = state.interviewNotes?.[key]?.note;
       return { ...person, answers: visibleAnswers(person), queueNumber: queueNumber(person.id), cancelled: cancelled(person.id),
+        supplement: supplements[person.id] ?? '',
         review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
     }),
   });

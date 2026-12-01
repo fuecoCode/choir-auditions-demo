@@ -130,7 +130,8 @@ function showStaffQuestionnaire(person) {
     { readOnly: true, eventId: config.event.id });
   app.replaceChildren(element('a', { href: '#', className: 'action-link' }, '返回招生管理'), title,
     element('p', { className: 'muted' }, config.event.name),
-    panel(photo), panel(element('h2', {}, '問卷回答'), renderQuestionnaire(person.answers)));
+    panel(photo), panel(element('h2', {}, '問卷回答'),
+      renderQuestionnaire(person.answers, readOnlySupplement(person.supplement))));
   title.focus();
 }
 
@@ -184,7 +185,7 @@ function judgeLabel(judge) {
   return judgeStages[judge.stage] + ' ' + number(judge.id) + ' 號考官 · ' + judge.name;
 }
 
-function judgeQueueStatus() {
+function judgeQueueStatus(updateSupplements) {
   const eventId = config.event.id;
   const values = {};
   const stages = Object.entries({ interview: '面試', audition: '試唱' }).map(([stage, title]) => {
@@ -209,15 +210,14 @@ function judgeQueueStatus() {
     let message = '';
     let queue;
     try {
-      const latest = await api('queue');
-      if (latest.event.id === eventId) queue = latest;
-      else message = '場次已切換，請更新名單。';
-    } catch {
-      message = '暫時無法取得目前叫號。';
+      queue = await api('judge-live', judgeToken, undefined, eventId);
+    } catch (error) {
+      message = error.status === 409 ? '場次已切換，請更新名單。' : '暫時無法取得目前叫號。';
     }
     if (!strip.isConnected) return;
     renderStage('interview', queue?.interview.current, Boolean(queue));
     renderStage('audition', queue?.audition.current, Boolean(queue));
+    if (queue) updateSupplements(queue.supplements);
     if (notice.textContent !== message) notice.textContent = message;
     setTimeout(refresh, 5000);
   }
@@ -236,14 +236,25 @@ function showRoster({ judge, applicants }) {
   const search = element('input', { type: 'search', placeholder: '搜尋編號或稱呼', ariaLabel: '搜尋編號或稱呼' });
   const filter = element('select', { ariaLabel: interview ? '面談紀錄狀態' : '評分狀態' }, option('all', '全部'), option('pending', pending), option('done', done));
   const list = element('div', { className: 'roster' });
+  const supplementBadges = new Map();
+  function updateSupplements(supplements) {
+    for (const person of applicants) {
+      person.supplement = supplements[person.id] ?? '';
+      const badge = supplementBadges.get(person.id);
+      if (badge) badge.hidden = !person.supplement;
+    }
+  }
   function update() {
+    supplementBadges.clear();
     const query = search.value.trim().toLowerCase();
     const matches = ordered.filter(person =>
       ((person.queueNumber != null && number(person.queueNumber).includes(query)) || person.name.toLowerCase().includes(query)) &&
       (filter.value === 'all' || (filter.value === 'done' ? Boolean(person.review) : !person.review && !person.cancelled)));
     list.replaceChildren(...matches.map(person => {
       const item = button('', () => showReview(judge, person, goldenPerson), 'person');
-      item.append(element('span', {}, queueLabel(person)), element('span', {}, person.name),
+      const badge = element('span', { className: 'supplement-badge', hidden: !person.supplement }, '有現場補充 · 第五部分');
+      supplementBadges.set(person.id, badge);
+      item.append(element('span', {}, queueLabel(person)), element('span', {}, person.name, badge),
         element('span', { className: 'status' }, person.cancelled ? '已取消面試' : judge.goldenApplicant === person.id ? '★ Golden' :
           person.review ? done : pending));
       return item;
@@ -252,7 +263,7 @@ function showRoster({ judge, applicants }) {
   }
   search.oninput = filter.onchange = update;
   update();
-  app.replaceChildren(heading('應試名單', judgeLabel(judge)), judgeQueueStatus(),
+  app.replaceChildren(heading('應試名單', judgeLabel(judge)), judgeQueueStatus(updateSupplements),
     element('div', { className: 'row' }, element('strong', {}, done + ' ' + completed + ' / ' + applicants.length),
       button('更新名單', () => show(), 'right')),
     panel(element('h2', {}, '選擇應試者'), element('div', { className: 'range' }, search, filter), list));
@@ -382,14 +393,33 @@ function auditionInterviewNotes(applicant) {
   return panel(element('div', { className: 'row' }, element('h2', {}, '面談紀錄'), refresh), content);
 }
 
+function readOnlySupplement(content) {
+  return supplementSection(element('p', { className: 'supplement-content' }, content || '目前沒有現場補充資訊。'));
+}
+
 function showJudgeForm(judge, person, formPanel) {
   const photo = photoSection(person, 'photos/' + person.id, judgeToken,
     { readOnly: judge.stage === 'interview' });
+  const supplement = readOnlySupplement(person.supplement);
+  const notice = button('有現場補充資訊 · 查看第五部分', () => {
+    supplement.open = true;
+    supplement.querySelector('summary').focus();
+    supplement.scrollIntoView({ block: 'nearest' });
+  }, 'supplement-link');
+  notice.hidden = !person.supplement;
+  function updateSupplements(supplements) {
+    const text = supplements[person.id] ?? '';
+    if (text === person.supplement) return;
+    person.supplement = text;
+    supplement.querySelector('p').textContent = text || '目前沒有現場補充資訊。';
+    notice.hidden = !text;
+  }
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
-    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(),
+    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(updateSupplements),
+    notice,
     element('div', { className: 'columns' },
       element('div', {}, judge.stage === 'audition' ? auditionInterviewNotes(person.id) : null,
-        panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers))),
+        panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers, supplement))),
       formPanel));
 }
 

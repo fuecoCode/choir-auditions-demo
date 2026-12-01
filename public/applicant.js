@@ -11,6 +11,44 @@ function forgetSession() {
   try { sessionStorage.removeItem(sessionKey); } catch {}
 }
 
+function setupSupplement(applicant, token, login) {
+  const editor = document.querySelector('#applicant-supplement');
+  const input = editor.querySelector('#supplement-content');
+  const feedback = editor.querySelector('#supplement-status');
+  const save = editor.querySelector('button');
+  let previous = applicant.supplement ?? '';
+  input.value = previous;
+  editor.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = input.readOnly = true;
+    feedback.textContent = '儲存中…';
+    try {
+      const response = await fetch('/api/applicant-supplement', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ supplement: input.value, previous }), cache: 'no-store',
+      });
+      if (response.status === 401) {
+        forgetSession();
+        location.replace(login);
+        return;
+      }
+      const result = await response.json();
+      if (!response.ok) {
+        feedback.textContent = result.error ?? '暫時無法儲存，請重試。';
+        return;
+      }
+      previous = result.supplement;
+      input.value = previous;
+      feedback.textContent = previous ? '已儲存補充說明。' : '已清除補充說明。';
+    } catch {
+      feedback.textContent = '暫時無法儲存，請重試。';
+    } finally {
+      save.disabled = input.readOnly = false;
+    }
+  };
+  return supplementSection(editor);
+}
+
 function initLogin() {
   const nameInput = document.querySelector('#applicant-input-name');
   const phoneInput = document.querySelector('#applicant-phone');
@@ -132,7 +170,7 @@ async function initQuestionnaire() {
     const photo = document.querySelector('#applicant-photo');
     photo.replaceChildren(photoSection(applicant, 'applicant-photo', token));
     const answers = document.querySelector('#applicant-answers');
-    answers.replaceChildren(renderQuestionnaire(applicant.answers));
+    answers.replaceChildren(renderQuestionnaire(applicant.answers, setupSupplement(applicant, token, login)));
     document.querySelector('#applicant-details').hidden = false;
     status.textContent = '';
     document.querySelector('#applicant-close').onclick = async () => {

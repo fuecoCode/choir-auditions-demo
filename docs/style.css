@@ -57,7 +57,7 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .pitch-field label[hidden] { display: none; }
 .roster { display: grid; gap: .5rem; margin-top: .85rem; }
 .person { width: 100%; display: grid; grid-template-columns: auto 1fr auto; gap: .7rem; text-align: left; align-items: center; overflow-wrap: anywhere; }
-.person span:first-child { background: #e8f2eb; border-radius: .42rem; padding: .15rem .45rem; font-variant-numeric: tabular-nums; }
+.person > span:first-child { background: #e8f2eb; border-radius: .42rem; padding: .15rem .45rem; font-variant-numeric: tabular-nums; }
 .status { color: var(--green); font-size: .875rem; }
 .error { color: #a32f27; }
 .summary { background: #e8f2eb; padding: .65rem .8rem; border-radius: .65rem; }
@@ -79,6 +79,13 @@ dt { color: var(--muted); font-size: .9rem; margin-top: .75rem; overflow-wrap: a
 .questionnaire details { border-bottom: 1px solid var(--line); }
 .questionnaire dt, .questionnaire-settings label { white-space: pre-line; }
 .questionnaire-settings { display: grid; gap: .6rem; min-width: 0; }
+.supplement-badge { display: block; width: fit-content; margin-top: .25rem; padding: .12rem .45rem; border-radius: .4rem; background: #f6eddb; color: #634514; font-size: .75rem; }
+.supplement-badge[hidden] { display: none; }
+.supplement-link { background: #f6eddb; color: #634514; border-color: #e2cfa8; }
+.supplement-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+#applicant-supplement { gap: .5rem; margin-bottom: .75rem; }
+#applicant-supplement p { margin: 0; }
+#supplement-status:empty { display: none; }
 dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-swipe-hint { display: none; }

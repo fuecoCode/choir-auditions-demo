@@ -23,6 +23,7 @@ ITEMS = ['音準', '音色', '音感', '視譜', '節奏感']
 ADMISSION_VOICES = ('Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2')
 NOTES = ['最低音', '最高音', '聲部', '總評', '備註']
 MAX_PHOTO_BYTES = 2_000_000
+MAX_SUPPLEMENT_LENGTH = 2000
 QUEUE_STAGES = ('interview', 'audition')
 QUEUE_PREVIEW_LIMIT = 5
 LOGIN_WINDOW_SECONDS = 60
@@ -356,6 +357,21 @@ def initialize(db):
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id), voice TEXT NOT NULL
     );
     """)
+    initialize_supplements(db)
+
+
+def initialize_supplements(db):
+    db.execute('CREATE TABLE IF NOT EXISTS questionnaire_supplements ('
+               'applicant INTEGER PRIMARY KEY REFERENCES applicants(id), content TEXT NOT NULL)')
+
+
+def questionnaire_supplement(db, applicant):
+    row = db.execute('SELECT content FROM questionnaire_supplements WHERE applicant=?', (applicant,)).fetchone()
+    return row['content'] if row else ''
+
+
+def questionnaire_supplements(db):
+    return {row['applicant']: row['content'] for row in db.execute('SELECT * FROM questionnaire_supplements')}
 
 
 def applicant_roster(db):
@@ -566,6 +582,20 @@ class EventDatabases:
         db.execute('CREATE TABLE settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
         db.execute('INSERT INTO settings VALUES (?, ?)', (self.score_max, self.initial_judges))
 
+    def upgrade_supplements(self, catalog):
+        records = list(catalog.execute('SELECT id FROM audition_events WHERE id<>?', (FIRST_EVENT,)))
+        for record in records:
+            event_id = record['id']
+            if not re.fullmatch(r'[0-9a-f]{24}', event_id):
+                raise sqlite3.OperationalError('Invalid event ID')
+            if self.sqlite_path is None:
+                catalog.execute(f'SET LOCAL search_path TO {BASE_SCHEMA}_{event_id}')
+                initialize_supplements(catalog)
+                catalog.execute(f'SET LOCAL search_path TO {BASE_SCHEMA}')
+            else:
+                with closing(connect(self.sqlite_event_path(event_id))) as db, db:
+                    initialize_supplements(db)
+
 
 class Handler(BaseHTTPRequestHandler):
     def send_content(self, status, content, mime, etag=None):
@@ -667,7 +697,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
             return self.applicant_login(db, body.get('name'), body.get('phone'))
         if (self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session')
-                or self.path == '/api/applicant-photo' or route == ('POST', '/api/applicant-check-in')):
+                or self.path == '/api/applicant-photo'
+                or route in (('POST', '/api/applicant-check-in'), ('POST', '/api/applicant-supplement'))):
             with self.server.applicant_session_lock:
                 session = self.server.applicant_sessions.get(token)
             if session and session[4] == self.event['id']:
@@ -679,6 +710,8 @@ class Handler(BaseHTTPRequestHandler):
                             return self.photo(db, number, token, body, submitted=True)
                         if route == ('POST', '/api/applicant-check-in'):
                             return self.check_in(db, session)
+                        if route == ('POST', '/api/applicant-supplement'):
+                            return self.save_questionnaire_supplement(db, session, body)
                         checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?',
                                              (number,)).fetchone()
                         queue_number = checkin['number'] if checkin else None
@@ -688,6 +721,7 @@ class Handler(BaseHTTPRequestHandler):
                                     'event': self.event}
                         return {**visible_questionnaire(record, questionnaire_visibility(db),
                                                         self.server.applicant_fields),
+                                'supplement': questionnaire_supplement(db, number),
                                 'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event}
             raise RequestError('請重新登入面試者專區。', 401)
         if route == ('POST', '/api/applicant-logout'):
@@ -740,7 +774,8 @@ class Handler(BaseHTTPRequestHandler):
                                     (int(questionnaire[1]),)).fetchone()
                 if not person:
                     raise RequestError('找不到這位應試者。', 404)
-                return visible_questionnaire(person, questionnaire_visibility(db))
+                return {**visible_questionnaire(person, questionnaire_visibility(db)),
+                        'supplement': questionnaire_supplement(db, person['id'])}
             if route == ('POST', '/api/questionnaire-fields'):
                 return self.update_questionnaire_fields(db, body.get('visibility'))
             if route == ('POST', '/api/import'):
@@ -786,13 +821,18 @@ class Handler(BaseHTTPRequestHandler):
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
         notes_path = re.fullmatch(r'/api/interview-notes/([1-9][0-9]{0,8})', self.path) if self.command == 'GET' else None
         if not (photo_path or notes_path) and route not in (
-            ('GET', '/api/roster'), ('POST', '/api/review'), ('POST', '/api/interview-note')
+            ('GET', '/api/roster'), ('GET', '/api/judge-live'), ('POST', '/api/review'), ('POST', '/api/interview-note')
         ):
             raise RequestError('找不到頁面。', 404)
+        if route == ('GET', '/api/judge-live'):
+            self.check_event_header()
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
         if not judge or not token.startswith('staff:'):
             raise RequestError('請先選擇考官編號及填寫姓名。', 401)
         interview = judge_slot(judge)['stage'] == 'interview'
+        if route == ('GET', '/api/judge-live'):
+            db.execute('BEGIN')
+            return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db)}
         if photo_path:
             if interview and self.command != 'GET':
                 raise RequestError('面談考官只能查看應試者照片。', 403)
@@ -822,10 +862,12 @@ class Handler(BaseHTTPRequestHandler):
                            for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
                 golden = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
             visibility = questionnaire_visibility(db)
+            supplements = questionnaire_supplements(db)
             for applicant in roster:
                 applicant.update(visible_questionnaire(applicant, visibility))
                 applicant['cancelled'] = bool(applicant['cancelled'])
                 applicant['review'] = reviews.get(applicant['id'])
+                applicant['supplement'] = supplements.get(applicant['id'], '')
             return {'judge': {**judge_slot(judge), 'goldenApplicant': golden['applicant'] if golden else None},
                     'applicants': roster}
         if interview != (self.path == '/api/interview-note'):
@@ -908,6 +950,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if expected != self.event['id']:
             raise RequestError('目前場次已切換，請重新整理後再操作。', 409)
+
+    def save_questionnaire_supplement(self, db, session, body):
+        content, previous = body.get('supplement'), body.get('previous')
+        if not isinstance(content, str) or len(content) > MAX_SUPPLEMENT_LENGTH or '\x00' in content:
+            raise RequestError('補充說明最多 2,000 字。')
+        if not isinstance(previous, str):
+            raise RequestError('請重新載入問卷後再儲存。')
+        content = content.strip()
+        applicant, name, phone, expires, event = session
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
+            if (expires <= time.monotonic() or event != self.event['id'] or not record or record['name'] != name
+                    or applicant_phone(record['answers']) != phone):
+                raise RequestError('請重新登入面試者專區。', 401)
+            saved = questionnaire_supplement(db, applicant)
+            if saved != previous and saved != content:
+                raise RequestError('補充說明已在其他頁面更新，請重新載入問卷後再儲存。', 409)
+            if content:
+                db.execute('INSERT INTO questionnaire_supplements VALUES (?, ?) '
+                           'ON CONFLICT(applicant) DO UPDATE SET content=excluded.content', (applicant, content))
+            else:
+                db.execute('DELETE FROM questionnaire_supplements WHERE applicant=?', (applicant,))
+        return {'supplement': content}
 
     def applicant_login(self, db, name, entered_phone):
         error = '姓名或手機號碼不符。請使用報名時填寫的資料。'
@@ -1220,6 +1286,7 @@ def main():
     def connect_db():
         return PostgresConnection(database_url) if database_url else connect(args.db)
 
+    events = EventDatabases(connect_db, args.db, args.score_max, args.judges or 3)
     database_stage = '連線及設定工作階段'
     try:
         with closing(connect_db()) as db:
@@ -1243,6 +1310,7 @@ def main():
                     db.execute('INSERT INTO settings VALUES (?, ?)',
                                (args.score_max, args.judges or (3 if args.demo else 0)))
                 initialize_event_catalog(db)
+                events.upgrade_supplements(db)
             if not config and args.demo:
                 store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
     except sqlite3.Error as exc:
@@ -1250,7 +1318,7 @@ def main():
             parser.error(f'PostgreSQL 啟動失敗（{database_stage}）：{postgres_startup_error(exc)}。')
         parser.error('無法連線或初始化資料庫，請確認資料庫連線設定、連線權限及服務狀態。')
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
-        server.events = EventDatabases(connect_db, args.db, args.score_max, args.judges or 3)
+        server.events = events
         server.score_max = args.score_max
         server.demo = args.demo
         server.applicant_fields = None if applicant_fields is None else frozenset(map(normalize, applicant_fields))

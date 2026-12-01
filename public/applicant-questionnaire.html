@@ -31,6 +31,13 @@
       </div>
       <div id="applicant-photo"></div>
       <div id="applicant-answers"></div>
+      <form id="applicant-supplement" class="stack">
+        <label for="supplement-content">補充或更正說明</label>
+        <textarea id="supplement-content" maxlength="2000" rows="5" aria-describedby="supplement-help"></textarea>
+        <p id="supplement-help" class="muted">最多 2,000 字。原問卷會保留，考官可看到這裡的說明。要移除補充，可清空後儲存。</p>
+        <button class="primary" type="submit">儲存補充說明</button>
+        <p id="supplement-status" role="status"></p>
+      </form>
       <div class="row">
         <a class="action-link" href="/applicant/queue/">前往現場叫號</a>
         <button id="applicant-close" type="button">登出</button>

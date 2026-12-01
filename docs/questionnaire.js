@@ -29,16 +29,27 @@ function questionnaireSections(entries, getLabel) {
   return sections;
 }
 
-function renderQuestionnaire(answers) {
+function supplementSection(content) {
+  const section = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = '第五部分｜現場補充資訊';
+  section.className = 'questionnaire-supplement';
+  section.append(summary, content);
+  return section;
+}
+
+function renderQuestionnaire(answers, supplement) {
   const container = document.createElement('div');
   container.className = 'questionnaire';
   if (!answers.length) {
     const empty = document.createElement('p');
     empty.textContent = '目前沒有可查閱的問卷欄位。';
     container.append(empty);
+    if (supplement) container.append(supplement);
     return container;
   }
-  for (const [title, entries] of questionnaireSections(answers, ([question]) => question)) {
+  const sections = questionnaireSections(answers, ([question]) => question);
+  for (const [index, [title, entries]] of sections.entries()) {
     const section = document.createElement('details');
     const summary = document.createElement('summary');
     summary.textContent = title;
@@ -53,6 +64,7 @@ function renderQuestionnaire(answers) {
     }
     section.append(summary, list);
     container.append(section);
+    if (supplement && index === questionnaireGroups.length - 1) container.append(supplement);
   }
   return container;
 }
