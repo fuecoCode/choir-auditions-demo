@@ -12,7 +12,7 @@ if (applicantQueue) {
   document.querySelector('#queue-current-link').href = location.pathname;
 } else {
   own = parseNumber(new URLSearchParams(location.search).get('number'));
-  try { own ??= parseNumber(localStorage.getItem('choir-queue-number')); } catch {}
+  try { own ??= parseNumber(localStorage.getItem('choir-queue-display-number')); } catch {}
 }
 
 function parseNumber(value) {
@@ -28,14 +28,14 @@ function setText(node, value) {
 }
 
 function render() {
-  setText(numberDisplay, format(own));
+  setText(numberDisplay, format(own, applicantQueue ? '尚未報到' : '—'));
   for (const stage of stages) {
     const queue = snapshot?.[stage];
     setText(document.getElementById(stage + '-current'), format(queue?.current, queue ? '尚未叫號' : '—'));
     setText(document.getElementById(stage + '-next'), format(queue?.next, queue ? '尚未安排' : '—'));
     const note = document.getElementById(stage + '-note');
     const text = own == null || !queue ? '' :
-      queue.current === own ? '輪到您了，請前往報到。' :
+      queue.current === own ? '輪到您了，請前往' + (stage === 'interview' ? '面試' : '試唱') + '區。' :
       queue.next === own ? '下一位是您，請準備。' : '';
     note.hidden = !text;
     setText(note, text);
@@ -56,7 +56,7 @@ document.querySelector('#number-form').onsubmit = event => {
     return;
   }
   own = entered;
-  try { localStorage.setItem('choir-queue-number', String(own)); } catch {}
+  try { localStorage.setItem('choir-queue-display-number', String(own)); } catch {}
   const url = new URL(location.href);
   url.searchParams.set('number', own);
   history.replaceState(null, '', url);
@@ -81,8 +81,8 @@ async function useApplicantSession() {
       return false;
     }
     if (!response.ok) throw new Error();
-    const { id } = await response.json();
-    own = id;
+    const { queueNumber } = await response.json();
+    own = queueNumber ?? null;
     return true;
   } catch {
     setText(statusDisplay, '暫時無法確認登入狀態，請重新整理再試。');

@@ -27,7 +27,8 @@ reviews = {
 }
 seed = {'items': ITEMS, 'notes': NOTES, 'applicants': applicants, 'state': {
     'judges': {}, 'reviews': reviews, 'photos': {},
-    'queues': {'interview': {'current': 1, 'next': 2}, 'audition': {'current': 3, 'next': 4}},
+    'checkins': {applicant: number for number, applicant in enumerate(range(2, 6), start=1)},
+    'queues': {'interview': {'current': 2, 'next': 3}, 'audition': {'current': 4, 'next': 5}},
 }}
 adapter = (root / 'pages/demo-api.js').read_text(encoding='utf-8')
 (docs / 'demo-api.js').write_text(

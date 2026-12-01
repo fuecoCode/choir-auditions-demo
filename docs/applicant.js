@@ -42,7 +42,6 @@ function initLogin() {
   clear.onclick = () => {
     form.reset();
     rememberInputs();
-    try { localStorage.removeItem('choir-queue-number'); } catch {}
     status.textContent = '';
     nameInput.focus();
   };
@@ -66,9 +65,8 @@ function initLogin() {
         return;
       }
       if (!response.ok) throw new Error();
-      const { id, token } = await response.json();
+      const { token } = await response.json();
       sessionStorage.setItem(sessionKey, token);
-      try { localStorage.setItem('choir-queue-number', String(id)); } catch {}
       location.replace(destination);
     } catch {
       status.textContent = '暫時無法登入，請確認瀏覽器允許此網站儲存資料後再試。';
@@ -96,8 +94,38 @@ async function initQuestionnaire() {
     }
     if (!response.ok) throw new Error();
     const applicant = await response.json();
-    document.querySelector('#applicant-name').textContent =
-      String(applicant.id).padStart(2, '0') + ' · ' + applicant.name;
+    document.querySelector('#applicant-name').textContent = applicant.name;
+    const checkIn = document.querySelector('#applicant-check-in');
+    const checkInStatus = document.querySelector('#applicant-check-in-status');
+    function showCheckIn(queueNumber) {
+      checkIn.hidden = queueNumber != null;
+      checkInStatus.textContent = queueNumber == null ? '尚未報到' :
+        '已報到，您的叫號號碼是 ' + String(queueNumber).padStart(2, '0') + ' 號。';
+    }
+    showCheckIn(applicant.queueNumber);
+    checkIn.onclick = async () => {
+      checkIn.disabled = true;
+      checkInStatus.textContent = '報到中…';
+      try {
+        const result = await demoFetch('/api/applicant-check-in', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: '{}', cache: 'no-store',
+        });
+        if (result.status === 401) {
+          forgetSession();
+          location.replace(login);
+          return;
+        }
+        if (!result.ok) throw new Error();
+        const { queueNumber } = await result.json();
+        if (!Number.isInteger(queueNumber) || queueNumber < 1) throw new Error();
+        showCheckIn(queueNumber);
+      } catch {
+        checkInStatus.textContent = '暫時無法報到，請重試。';
+      } finally {
+        checkIn.disabled = false;
+      }
+    };
     const photo = document.querySelector('#applicant-photo');
     photo.replaceChildren(photoSection(applicant, 'applicant-photo', token));
     const answers = document.querySelector('#applicant-answers');

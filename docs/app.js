@@ -32,6 +32,7 @@ const submit = text => element('button', { type: 'submit', className: 'primary',
 const option = (value, text, disabled = false) => element('option', { value, textContent: text, disabled });
 const judgeStages = { audition: '試唱', interview: '面談' };
 const number = id => String(id).padStart(2, '0');
+const queueLabel = person => person?.queueNumber == null ? '尚未報到' : number(person.queueNumber) + ' 號';
 
 async function api(path, token, body) {
   const headers = {};
@@ -124,7 +125,7 @@ function questionnaireAnswers(answers) {
 }
 
 function showStaffQuestionnaire(person) {
-  const title = element('h1', { tabIndex: -1 }, number(person.id) + ' · ' + person.name);
+  const title = element('h1', { tabIndex: -1 }, '報名編號 ' + number(person.id) + ' · ' + person.name);
   const photo = photoSection(person, 'staff-questionnaire/' + person.id + '/photo', adminKey, { readOnly: true });
   app.replaceChildren(element('a', { href: '#', className: 'action-link' }, '返回招生管理'), title,
     panel(photo), panel(element('h2', {}, '問卷回答'), person.answers.length ? questionnaireAnswers(person.answers)
@@ -187,17 +188,20 @@ function showRoster({ judge, applicants }) {
   const pending = interview ? '待記錄' : '待評分';
   const done = interview ? '已記錄' : '已評分';
   const completed = applicants.filter(person => person.review).length;
+  const goldenPerson = applicants.find(person => person.id === judge.goldenApplicant);
+  const ordered = [...applicants].sort((a, b) =>
+    (a.queueNumber ?? Infinity) - (b.queueNumber ?? Infinity) || a.id - b.id);
   const search = element('input', { type: 'search', placeholder: '搜尋編號或稱呼', ariaLabel: '搜尋編號或稱呼' });
   const filter = element('select', { ariaLabel: interview ? '面談紀錄狀態' : '評分狀態' }, option('all', '全部'), option('pending', pending), option('done', done));
   const list = element('div', { className: 'roster' });
   function update() {
     const query = search.value.trim().toLowerCase();
-    const matches = applicants.filter(person =>
-      (number(person.id).includes(query) || person.name.toLowerCase().includes(query)) &&
+    const matches = ordered.filter(person =>
+      ((person.queueNumber != null && number(person.queueNumber).includes(query)) || person.name.toLowerCase().includes(query)) &&
       (filter.value === 'all' || Boolean(person.review) === (filter.value === 'done')));
     list.replaceChildren(...matches.map(person => {
-      const item = button('', () => showReview(judge, person), 'person');
-      item.append(element('span', {}, number(person.id)), element('span', {}, person.name),
+      const item = button('', () => showReview(judge, person, goldenPerson), 'person');
+      item.append(element('span', {}, queueLabel(person)), element('span', {}, person.name),
         element('span', { className: 'status' }, judge.goldenApplicant === person.id ? '★ Golden' :
           person.review ? done : pending));
       return item;
@@ -245,7 +249,7 @@ function pitchField(title, saved) {
   };
 }
 
-function showReview(judge, person) {
+function showReview(judge, person, goldenPerson) {
   window.scrollTo(0, 0);
   if (judge.stage === 'interview') {
     const note = element('textarea', { required: true, maxLength: 1000, value: person.review?.note ?? '' });
@@ -286,11 +290,11 @@ function showReview(judge, person) {
   golden.disabled = judge.goldenApplicant != null;
   golden.setAttribute('aria-pressed', String(judge.goldenApplicant === person.id));
   const goldenNote = judge.goldenApplicant === person.id ? '已將本場唯一一次 Golden 給這位應試者。' :
-    judge.goldenApplicant != null ? '本場 Golden 已用於 ' + number(judge.goldenApplicant) + ' 號。' :
+    judge.goldenApplicant != null ? '本場 Golden 已用於 ' + (goldenPerson?.name ?? '另一位應試者') + '。' :
     '每位考官限一次，儲存確認後無法更改。';
   const save = submit(person.review ? '更新評分' : '儲存評分');
   const form = formWith(async () => {
-    if (goldenSelected && !confirm('確定將唯一一次 Golden 給 ' + number(person.id) + ' 號 ' + person.name + '？')) return;
+    if (goldenSelected && !confirm('確定將唯一一次 Golden 給 ' + person.name + '？')) return;
     await api('review', judgeToken, {
       applicant: person.id, scores: scores.map(select => Number(select.value)),
       notes: [...pitches.map(pitch => pitch.value()), voice.value, ...comments.map(input => input.value.trim())],
@@ -347,7 +351,7 @@ function showJudgeForm(judge, person, formPanel) {
   const photo = photoSection(person, 'photos/' + person.id, judgeToken,
     { readOnly: judge.stage === 'interview' });
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
-    heading(number(person.id) + ' · ' + person.name, judgeLabel(judge)),
+    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)),
     element('div', { className: 'columns' },
       element('div', {}, judge.stage === 'audition' ? auditionInterviewNotes(person.id) : null,
         panel(element('h2', {}, '應試資料'), photo, highlights, details)),
@@ -403,9 +407,14 @@ function queueControls(applicants, queues) {
   const heading = element('div', { className: 'row' }, element('h2', {}, '現場叫號'), queueLink);
   if (!applicants.length) return panel(heading, element('p', {}, '匯入應試名單後即可叫號。'));
 
+  const people = new Map(applicants.map(person => [person.id, person]));
+  const checkedIn = applicants.filter(person => person.queueNumber != null)
+    .sort((a, b) => a.queueNumber - b.queueNumber);
   function applicantSelect(placeholder, value) {
+    const existing = people.get(value);
     const select = element('select', {}, option('', placeholder),
-      applicants.map(person => option(person.id, number(person.id) + ' · ' + person.name)));
+      existing && existing.queueNumber == null ? option(existing.id, existing.name + '（尚未報到）', true) : null,
+      checkedIn.map(person => option(person.id, queueLabel(person) + ' · ' + person.name)));
     select.value = value ?? '';
     return select;
   }
@@ -415,7 +424,7 @@ function queueControls(applicants, queues) {
     const current = applicantSelect('尚未叫號', queue.current);
     const upcoming = applicantSelect('尚未安排', queue.next);
     const display = element('p', { className: 'summary', role: 'status' });
-    const format = value => value == null ? '—' : number(value) + ' 號';
+    const format = value => value == null ? '—' : queueLabel(people.get(value));
     function render(status) {
       display.textContent = '目前 ' + format(status.current) + '　下一個 ' + format(status.next);
     }
@@ -431,6 +440,7 @@ function queueControls(applicants, queues) {
   }
 
   return panel(heading,
+    checkedIn.length ? null : element('p', { className: 'muted' }, '目前沒有已報到的應試者。請重新整理取得最新狀態。'),
     element('div', { className: 'queue-grid' }, stageControls('interview', '面試'), stageControls('audition', '試唱')));
 }
 
@@ -507,7 +517,7 @@ function drawScoreChart(container, scores, maxScore, judgeCount) {
 
 function judgeReviewDetails(judges, applicants) {
   const names = new Map(judges.map(judge => [judge.id, judge.name]));
-  const headers = ['編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes, '更新時間（UTC）'];
+  const headers = ['報名編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes, '更新時間（UTC）'];
   const groups = new Map();
   for (const person of applicants) {
     for (const review of person.reviews) {
@@ -543,7 +553,7 @@ function admissionsPanel(applicants, admissions) {
   function renderSaved() {
     const rows = applicants.filter(person => Object.hasOwn(admissions, person.id))
       .map(person => [number(person.id), person.name, admissions[person.id]]);
-    savedList.replaceChildren(rows.length ? dataTable(['編號', '稱呼', '最終聲部'], rows)
+    savedList.replaceChildren(rows.length ? dataTable(['報名編號', '稱呼', '最終聲部'], rows)
       : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'));
   }
   renderSaved();
@@ -576,7 +586,7 @@ function admissionsPanel(applicants, admissions) {
       }
       renderSaved();
       notify('已儲存最終錄取名單');
-    }, dataTable(['錄取', '編號', '稱呼', '最終聲部'], choices.map(({ person, selected, voice }) =>
+    }, dataTable(['錄取', '報名編號', '稱呼', '最終聲部'], choices.map(({ person, selected, voice }) =>
       [selected, number(person.id), person.name, voice])),
     submit('儲存錄取名單')));
   return panel(title, savedList, editor);
@@ -585,7 +595,7 @@ function admissionsPanel(applicants, admissions) {
 function interviewNotesPanel(judges, applicants, notes) {
   const people = new Map(applicants.map(person => [person.id, person.name]));
   const names = new Map(judges.map(judge => [judge.id, judge.name]));
-  const headers = ['受試編號', '稱呼', '考官編號', '考官姓名', '面談內容', '更新時間（UTC）'];
+  const headers = ['報名編號', '稱呼', '考官編號', '考官姓名', '面談內容', '更新時間（UTC）'];
   const rows = notes.map(({ applicant, judge, note, updated }) =>
     [number(applicant), people.get(applicant) ?? '', number(judge), names.get(judge) ?? '', note, updated]);
   const displayRows = rows.map(([id, name, ...rest]) => [id, questionnaireLink(Number(id), name), ...rest]);
@@ -594,20 +604,84 @@ function interviewNotesPanel(judges, applicants, notes) {
     rows.length ? button('下載面談紀錄', () => download('面談紀錄.csv', [headers, ...rows])) : null);
 }
 
+function applicantRosterPanel(applicants) {
+  const title = element('h2', {}, '應試名單');
+  if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
+
+  const headers = ['報名編號', '稱呼', '報到狀態', '叫號號碼'];
+  const rows = applicants.map(person => [number(person.id), questionnaireLink(person.id, person.name),
+    person.queueNumber == null ? '尚未報到' : '已報到', person.queueNumber == null ? '—' : number(person.queueNumber)]);
+  if (config.staticDemo || applicants.some(person => !person.removalRevision)) {
+    return panel(title, dataTable(headers, rows));
+  }
+
+  const preview = element('div');
+  const status = element('p', { ariaLive: 'polite' });
+  const selection = applicants.map(person => {
+    const checkbox = element('input', {
+      type: 'checkbox', className: 'admission-checkbox',
+      ariaLabel: '選取 ' + number(person.id) + ' 號 ' + person.name,
+      disabled: person.removalReasons.length > 0,
+    });
+    checkbox.onchange = updateSelection;
+    return { person, checkbox };
+  });
+  const eligible = selection.filter(({ checkbox }) => !checkbox.disabled);
+  const toggleAll = button('', () => {
+    const checked = !eligible.every(({ checkbox }) => checkbox.checked);
+    for (const { checkbox } of eligible) checkbox.checked = checked;
+    updateSelection();
+  });
+  const prepare = button('預覽移除名單', () => {
+    const selected = selection.filter(({ checkbox }) => checkbox.checked).map(({ person }) => person);
+    const summary = element('h3', { tabIndex: -1 }, '確認移除 ' + selected.length + ' 位應試者');
+    const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
+    preview.replaceChildren(summary,
+      dataTable(['報名編號', '稱呼'], selected.map(person => [number(person.id), person.name])),
+      element('p', {}, '移除後，本場次將保留這些編號，供日後查核。'),
+      formWith(async () => {
+        const { count } = await api('roster-remove', adminKey, {
+          applicants: selected.map(({ id, removalRevision }) => ({ id, revision: removalRevision })),
+          password: password.value,
+        });
+        await show();
+        notify('已移除 ' + count + ' 位應試者');
+      }, label('評分總表密碼', password),
+      submit('移除 ' + selected.length + ' 位應試者'),
+      button('取消預覽', () => { preview.replaceChildren(); prepare.focus(); })));
+    summary.focus();
+  });
+  function updateSelection() {
+    preview.replaceChildren();
+    const count = eligible.filter(({ checkbox }) => checkbox.checked).length;
+    prepare.disabled = count === 0;
+    toggleAll.disabled = eligible.length === 0;
+    toggleAll.textContent = eligible.length > 0 && count === eligible.length
+      ? '取消全選' : '全選可移除的 ' + eligible.length + ' 位';
+    status.textContent = '已選取 ' + count + ' 位';
+  }
+  updateSelection();
+
+  return panel(title, element('p', { className: 'muted' }, '勾選誤匯且尚未處理的應試者，再預覽移除名單。'),
+    element('div', { className: 'row' }, toggleAll, prepare, status), preview,
+    dataTable(['選取', ...headers, '移除資格'], selection.map(({ person, checkbox }, index) =>
+      [checkbox, ...rows[index], person.removalReasons.join('、') || '可移除'])));
+}
+
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
   resultsUnlocked, admissions }) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
   const order = element('select', {},
-    option('total', '綜合分數'), config.items.map((item, i) => option(i, item)), option('id', '應試編號'));
+    option('total', '綜合分數'), config.items.map((item, i) => option(i, item)), option('id', '報名編號'));
   const filter = element('select', {}, option('all', '全部'), option('complete', '已評齊'), option('incomplete', '尚未評齊'));
   const region = element('div');
   const chart = element('div', { ariaLive: 'polite' });
   const chartTitle = element('h3', {});
   const chartScale = element('small', { className: 'right' });
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
-  const headers = ['名次', '編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官'];
+  const headers = ['名次', '報名編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官'];
   let exportRows = [];
   function renderTable() {
     const key = order.value;
@@ -653,15 +727,18 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   renderTable();
 
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
+  const importPassword = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
   const importer = element('details', {},
     element('summary', {}, '匯入 Google 表單回覆'),
-    element('p', { className: 'muted' }, '上傳回覆試算表匯出的 UTF-8 CSV，2027 報名表會依時間戳記與電子郵件配發或找回受試編號；也可匯入已有受試編號的名單。'),
+    element('p', { className: 'muted' }, '上傳回覆試算表匯出的 UTF-8 CSV，2027 報名表會依時間戳記與電子郵件建立或找回報名資料；也可匯入已有受試編號的名單。'),
     formWith(async () => {
       if (file.files[0].size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
-      const { count } = await api('import', adminKey, { csv: await file.files[0].text() });
+      const { count } = await api('import', adminKey, {
+        csv: await file.files[0].text(), password: importPassword.value,
+      });
       await show();
       notify('已匯入 ' + count + ' 位應試者');
-    }, label('CSV 檔案', file), submit('匯入名單')));
+    }, label('CSV 檔案', file), label('評分總表密碼', importPassword), submit('匯入名單')));
 
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const interviewJudges = judges.filter(judge => judge.stage === 'interview');
@@ -684,16 +761,12 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     region, element('div', { className: 'row metrics' },
       button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
       button('下載全部考官明細', downloadAll)));
-  const rosterPanel = panel(element('h2', {}, '應試名單'),
-    applicants.length ? dataTable(['受試編號', '稱呼'],
-      applicants.map(person => [number(person.id), questionnaireLink(person.id, person.name)]))
-      : element('p', {}, '目前沒有應試資料。'));
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
       : [resultsUnlockPanel()])],
     ['interview', '面談紀錄', interviewNotesPanel(interviewJudges, applicants, interviewNotes)],
     ['queue', '現場叫號', queueControls(applicants, queues)],
-    ['roster', '應試名單', config.staticDemo ? null : panel(importer), rosterPanel],
+    ['roster', '應試名單', config.staticDemo ? null : panel(importer), applicantRosterPanel(applicants)],
     ['judges', '考官管理', judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       config.staticDemo ? null : panel(devices)],
   ]);

@@ -59,7 +59,7 @@ def applicant_phone(answers):
                  if normalize(label) in ('聯絡電話', '手機號碼', '手機')), None)
 
 
-def parse_roster(source, existing=()):
+def parse_roster(source, existing=(), removed=()):
     rows = csv.reader(io.StringIO(source.removeprefix('\ufeff'), newline=''), strict=True)
     headers = [value.strip() for value in next(rows, [])]
     keys = [normalize(value) for value in headers]
@@ -73,6 +73,7 @@ def parse_roster(source, existing=()):
     if name is None:
         raise ValueError('CSV 缺少姓名或稱呼欄位。')
     response_numbers = {}
+    removed = set(removed)
     highest = 0
     if number is None:
         if '時間戳記' not in keys or '電子郵件地址' not in keys:
@@ -100,12 +101,16 @@ def parse_roster(source, existing=()):
             if not re.fullmatch(r'[0-9]{1,9}', entered) or not int(entered):
                 raise ValueError(f'第 {line} 筆需要正整數編號。')
             applicant_id = int(entered)
+            if applicant_id in removed:
+                raise ValueError(f'編號 {applicant_id} 已移除，請為這筆資料指定新編號。')
         else:
             source_key = (row[timestamp].strip(), row[email].strip().casefold())
             if not all(source_key):
                 raise ValueError(f'第 {line} 筆缺少時間戳記或電子郵件，無法自動配號。')
             if source_key not in response_numbers:
                 highest += 1
+                while highest in removed:
+                    highest += 1
                 if highest > 999_999_999:
                     raise ValueError('已超出可配發的受試編號。')
                 response_numbers[source_key] = highest
@@ -145,7 +150,8 @@ class LoginAttemptLimit:
 def store_roster(db, source):
     with db:
         db.execute('BEGIN IMMEDIATE')
-        roster = parse_roster(source, db.execute('SELECT id, answers FROM applicants'))
+        roster = parse_roster(source, db.execute('SELECT id, answers FROM applicants'),
+                              (row['id'] for row in db.execute('SELECT id FROM removed_applicants')))
         for number, name, answers in roster:
             previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
             reviewed = db.execute('SELECT 1 FROM reviews WHERE applicant=? '
@@ -155,8 +161,9 @@ def store_roster(db, source):
                                       'UNION ALL SELECT 1 FROM applicant_submitted_photos WHERE applicant=?',
                                       (number, number)).fetchone()
             admitted = db.execute('SELECT 1 FROM admissions WHERE applicant=?', (number,)).fetchone()
-            if previous and previous['name'] != name and (reviewed or photographed or admitted):
-                raise ValueError(f'編號 {number} 已有評分、面談、照片或錄取紀錄，匯入資料的姓名與原資料不同。')
+            checked_in = db.execute('SELECT 1 FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
+            if previous and previous['name'] != name and (reviewed or photographed or admitted or checked_in):
+                raise ValueError(f'編號 {number} 已有報到、評分、面談、照片或錄取紀錄，匯入資料的姓名與原資料不同。')
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
     return len(roster)
@@ -258,7 +265,14 @@ class PostgresConnection:
 def initialize(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS applicants(id INTEGER PRIMARY KEY, name TEXT NOT NULL, answers TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS removed_applicants(
+        id INTEGER PRIMARY KEY, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
     CREATE TABLE IF NOT EXISTS judges(id INTEGER PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS applicant_checkins(
+        applicant INTEGER PRIMARY KEY REFERENCES applicants(id), number INTEGER NOT NULL UNIQUE,
+        updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
     CREATE TABLE IF NOT EXISTS applicant_photos(
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id), jpeg BLOB NOT NULL
     );
@@ -293,9 +307,39 @@ def initialize(db):
     """)
 
 
-def queue_status(db):
+def roster_removal_status(db, applicant=None):
+    query = """
+        SELECT a.id, a.name, a.answers,
+               c.number AS queue_number,
+               EXISTS (SELECT 1 FROM reviews WHERE applicant=a.id) AS scored,
+               EXISTS (SELECT 1 FROM interview_notes WHERE applicant=a.id) AS interviewed,
+               (EXISTS (SELECT 1 FROM applicant_photos WHERE applicant=a.id)
+                OR EXISTS (SELECT 1 FROM applicant_submitted_photos WHERE applicant=a.id)) AS photographed,
+               EXISTS (SELECT 1 FROM admissions WHERE applicant=a.id) AS admitted,
+               EXISTS (SELECT 1 FROM stage_queues WHERE current=a.id OR next=a.id) AS queued
+        FROM applicants a LEFT JOIN applicant_checkins c ON c.applicant=a.id
+    """
+    rows = db.execute(query + ' ORDER BY a.id') if applicant is None else db.execute(
+        query + ' WHERE a.id=?', (applicant,))
+    reasons = {'scored': '已有試唱評分', 'interviewed': '已有面談紀錄', 'photographed': '已有上傳照片',
+               'admitted': '已有錄取紀錄', 'queued': '正在叫號或候位'}
+    return [{
+        'id': row['id'],
+        'name': row['name'],
+        'queueNumber': row['queue_number'],
+        'removalRevision': hashlib.sha256(json.dumps([row['name'], row['answers']]).encode()).hexdigest(),
+        'removalReasons': (['已報到'] if row['queue_number'] is not None else [])
+                          + [message for field, message in reasons.items() if row[field]],
+    } for row in rows]
+
+
+def queue_status(db, *, public=False):
     queues = {stage: {'current': None, 'next': None} for stage in QUEUE_STAGES}
-    for row in db.execute('SELECT stage, current, next FROM stage_queues'):
+    query = ('SELECT q.stage, c.number AS current, n.number AS next FROM stage_queues q '
+             'LEFT JOIN applicant_checkins c ON c.applicant=q.current '
+             'LEFT JOIN applicant_checkins n ON n.applicant=q.next') if public else (
+                 'SELECT stage, current, next FROM stage_queues')
+    for row in db.execute(query):
         queues[row['stage']] = {'current': row['current'], 'next': row['next']}
     return queues
 
@@ -404,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                               for i in range(1, judge_count(db, stage) + 1)],
                     'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo}
         if route == ('GET', '/api/queue'):
-            return queue_status(db)
+            return queue_status(db, public=True)
         if route == ('POST', '/api/staff-access'):
             if not self.server.staff_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
@@ -420,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
             return self.applicant_login(db, body.get('name'), body.get('phone'))
         if (self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session')
-                or self.path == '/api/applicant-photo'):
+                or self.path == '/api/applicant-photo' or route == ('POST', '/api/applicant-check-in')):
             with self.server.applicant_session_lock:
                 session = self.server.applicant_sessions.get(token)
             if session:
@@ -430,9 +474,14 @@ class Handler(BaseHTTPRequestHandler):
                     if record and record['name'] == name and applicant_phone(record['answers']) == phone:
                         if self.path == '/api/applicant-photo':
                             return self.photo(db, number, token, body, submitted=True)
+                        if route == ('POST', '/api/applicant-check-in'):
+                            return self.check_in(db, session)
+                        checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?',
+                                             (number,)).fetchone()
+                        queue_number = checkin['number'] if checkin else None
                         if self.path == '/api/applicant-session':
-                            return {'id': record['id']}
-                        return self.applicant_answers(record)
+                            return {'id': record['id'], 'queueNumber': queue_number}
+                        return {**self.applicant_answers(record), 'queueNumber': queue_number}
             raise RequestError('請重新登入面試者專區。', 401)
         if route == ('POST', '/api/applicant-logout'):
             with self.server.applicant_session_lock:
@@ -471,7 +520,7 @@ class Handler(BaseHTTPRequestHandler):
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
         if questionnaire or self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
-                         '/api/judge-slots'):
+                         '/api/judge-slots', '/api/roster-remove'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             if questionnaire and self.command == 'GET':
@@ -482,8 +531,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not person:
                     raise RequestError('找不到這位應試者。', 404)
                 return {**dict(person), 'answers': json.loads(person['answers'])}
-            if route == ('POST', '/api/import') and isinstance(body.get('csv'), str):
-                return {'count': store_roster(db, body['csv'])}
+            if route == ('POST', '/api/import'):
+                self.verify_results_password(body.get('password'))
+                csv_text = body.get('csv')
+                if not isinstance(csv_text, str):
+                    raise RequestError('請上傳 CSV 檔案。')
+                return {'count': store_roster(db, csv_text)}
+            if route == ('POST', '/api/roster-remove'):
+                self.verify_results_password(body.get('password'))
+                return self.remove_from_roster(db, body.get('applicants'))
             if route == ('POST', '/api/release'):
                 number = body.get('id')
                 stage = body.get('stage', 'audition')
@@ -538,7 +594,9 @@ class Handler(BaseHTTPRequestHandler):
                 (JUDGE_OFFSETS['interview'], applicant))]}
         if route == ('GET', '/api/roster'):
             db.execute('BEGIN')
-            roster = [dict(row) for row in db.execute('SELECT * FROM applicants ORDER BY id')]
+            roster = [dict(row) for row in db.execute(
+                'SELECT a.*, c.number AS "queueNumber" FROM applicants a '
+                'LEFT JOIN applicant_checkins c ON c.applicant=a.id ORDER BY a.id')]
             if interview:
                 reviews = {row['applicant']: {'note': row['note']} for row in db.execute(
                     'SELECT applicant, note FROM interview_notes WHERE judge=?', (judge['id'],))}
@@ -573,6 +631,9 @@ class Handler(BaseHTTPRequestHandler):
         if type(golden) is not bool:
             raise RequestError('Golden 選項格式有誤。')
         with db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
+                raise RequestError('應試者已移除，請更新名單。', 404)
             cursor = db.execute('INSERT INTO reviews(applicant, judge, scores, notes) '
                        'SELECT ?, id, ?, ? FROM judges WHERE token=? '
                        'ON CONFLICT(applicant, judge) DO UPDATE SET scores=excluded.scores, '
@@ -592,6 +653,9 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000 or '\x00' in note:
             raise RequestError('請填寫 1 至 1000 字的面談紀錄。')
         with db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
+                raise RequestError('應試者已移除，請更新名單。', 404)
             cursor = db.execute('INSERT INTO interview_notes(applicant, judge, note) '
                                 'SELECT ?, id, ? FROM judges WHERE token=? '
                                 'ON CONFLICT(applicant, judge) DO UPDATE SET note=excluded.note, '
@@ -695,6 +759,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('應試者不存在或考官裝置已變更，請更新名單。', 404)
         return {'ok': True}
 
+    def check_in(self, db, session):
+        number, name, phone, expires = session
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (number,)).fetchone()
+            if (expires <= time.monotonic() or not record or record['name'] != name
+                    or applicant_phone(record['answers']) != phone):
+                raise RequestError('請重新登入面試者專區。', 401)
+            checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
+            if checkin:
+                return {'queueNumber': checkin['number']}
+            next_number = db.execute(
+                'SELECT COALESCE(MAX(number), 0) + 1 AS number FROM applicant_checkins'
+            ).fetchone()['number']
+            db.execute('INSERT INTO applicant_checkins(applicant, number) VALUES (?, ?)', (number, next_number))
+        return {'queueNumber': next_number}
+
     def update_queue(self, db, body):
         stage = body.get('stage')
         if stage not in QUEUE_STAGES:
@@ -712,21 +793,50 @@ class Handler(BaseHTTPRequestHandler):
             for value in numbers:
                 if not db.execute('SELECT 1 FROM applicants WHERE id=?', (value,)).fetchone():
                     raise RequestError('名單中找不到這位應試者。', 404)
+                if not db.execute('SELECT 1 FROM applicant_checkins WHERE applicant=?', (value,)).fetchone():
+                    raise RequestError(f'{value} 號尚未報到，無法加入叫號。', 409)
             db.execute('INSERT INTO stage_queues VALUES (?, ?, ?) '
                        'ON CONFLICT(stage) DO UPDATE SET current=excluded.current, next=excluded.next',
                        (stage, current, upcoming))
         return {'current': current, 'next': upcoming}
 
-    def unlock_results(self, body):
-        if body.get('finished') is not True:
-            raise RequestError('請先確認本場測試已結束。')
+    def remove_from_roster(self, db, selected):
+        if not isinstance(selected, list) or not selected:
+            raise RequestError('請選擇要移除的應試者。')
+        revisions = {}
+        for person in selected:
+            if not isinstance(person, dict):
+                raise RequestError('移除名單格式有誤。')
+            number, revision = person.get('id'), person.get('revision')
+            if (type(number) is not int or not 1 <= number <= 999_999_999 or number in revisions
+                    or not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision)):
+                raise RequestError('移除名單格式有誤。')
+            revisions[number] = revision
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            for number, revision in revisions.items():
+                rows = roster_removal_status(db, number)
+                if not rows or rows[0]['removalRevision'] != revision:
+                    raise RequestError(f'編號 {number} 的名單已變更，請重新整理並確認選取範圍。', 409)
+                if reasons := rows[0]['removalReasons']:
+                    raise RequestError(f'編號 {number} ' + '、'.join(reasons) + '，整批未移除。請重新整理名單。', 409)
+            for number in revisions:
+                db.execute('INSERT INTO removed_applicants(id) VALUES (?)', (number,))
+                db.execute('DELETE FROM applicants WHERE id=?', (number,))
+        return {'count': len(revisions)}
+
+    def verify_results_password(self, password):
         if not self.server.results_limit.allow(self.client_address[0]):
-            raise RequestError('解鎖次數過多，請稍後再試。', 429)
-        password = body.get('password')
+            raise RequestError('密碼驗證次數過多，請稍後再試。', 429)
         if not isinstance(password, str) or not hmac.compare_digest(
             password.encode(), self.server.results_password.encode()
         ):
             raise RequestError('評分總表密碼有誤。', 403)
+
+    def unlock_results(self, body):
+        if body.get('finished') is not True:
+            raise RequestError('請先確認本場測試已結束。')
+        self.verify_results_password(body.get('password'))
         key = secrets.token_urlsafe(32)
         now = time.monotonic()
         with self.server.results_lock:
@@ -765,8 +875,9 @@ class Handler(BaseHTTPRequestHandler):
                       'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
                       'FROM interview_notes n ORDER BY n.applicant, n.judge',
                       (JUDGE_OFFSETS['interview'],))]}
+        roster = roster_removal_status(db)
         if not unlocked:
-            return {**result, 'applicants': [dict(row) for row in db.execute('SELECT id, name FROM applicants ORDER BY id')]}
+            return {**result, 'applicants': roster}
         reviews = {}
         for row in db.execute(
             'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '
@@ -778,7 +889,7 @@ class Handler(BaseHTTPRequestHandler):
             review['notes'] = json.loads(review['notes'])
             reviews.setdefault(row['applicant'], []).append(review)
         applicants = []
-        for row in db.execute('SELECT id, name FROM applicants ORDER BY id'):
+        for row in roster:
             entries = reviews.get(row['id'], [])
             means = [sum(entry['scores'][i] for entry in entries) / len(entries)
                      for i in range(len(ITEMS))] if entries else None

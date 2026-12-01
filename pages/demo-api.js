@@ -25,6 +25,8 @@ async function demoFetch(url, options = {}) {
     }
     return new Response(bytes, { headers: { 'Content-Type': 'image/jpeg', ETag: etag } });
   }
+  const checkins = state.checkins ?? seed.state.checkins;
+  const queueNumber = id => checkins[id] ?? null;
   const judgeCount = state.judgeCount ?? 3;
   const interviewCount = state.interviewCount ?? 0;
   const slots = [['audition', judgeCount], ['interview', interviewCount]].flatMap(([stage, count]) =>
@@ -42,7 +44,7 @@ async function demoFetch(url, options = {}) {
     });
     const means = reviews.length ? seed.items.map((_, i) =>
       reviews.reduce((sum, review) => sum + review.scores[i], 0) / reviews.length) : null;
-    return { id: person.id, name: person.name, reviews, means,
+    return { id: person.id, name: person.name, queueNumber: queueNumber(person.id), reviews, means,
       total: means?.reduce((sum, value) => sum + value, 0) ?? null };
   };
 
@@ -62,7 +64,9 @@ async function demoFetch(url, options = {}) {
     state.judges[key] = payload.name.trim();
     return save({ token: 'staff-judge-' + key });
   }
-  if (route === 'queue' && !payload) return reply(state.queues);
+  if (route === 'queue' && !payload) return reply(Object.fromEntries(
+    Object.entries(state.queues).map(([stage, queue]) =>
+      [stage, { current: queueNumber(queue.current), next: queueNumber(queue.next) }])));
   if (route === 'applicant' && payload) {
     const matchName = value => value.trim().normalize('NFKC').toLowerCase();
     const phone = value => String(value ?? '').normalize('NFKC').replace(/[\s()-]/g, '').replace(/^\+8860?/, '0');
@@ -76,7 +80,7 @@ async function demoFetch(url, options = {}) {
     sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id }));
     return reply({ id, token: applicantToken });
   }
-  if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo'].includes(route)) {
+  if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo', 'applicant-check-in'].includes(route)) {
     const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));
     const person = session?.token === token && seed.applicants.find(applicant => applicant.id === session.id);
     if (route === 'applicant-logout') {
@@ -93,8 +97,14 @@ async function demoFetch(url, options = {}) {
       }
       return photoResponse(state.submittedPhotos?.[person.id]);
     }
-    if (route === 'applicant-session') return reply({ id: person.id });
-    return reply({ id: person.id, name: person.name, answers: person.answers });
+    if (route === 'applicant-check-in' && options.method === 'POST') {
+      if (queueNumber(person.id) != null) return reply({ queueNumber: queueNumber(person.id) });
+      const assigned = Math.max(0, ...Object.values(checkins)) + 1;
+      state.checkins = { ...checkins, [person.id]: assigned };
+      return save({ queueNumber: assigned });
+    }
+    if (route === 'applicant-session') return reply({ id: person.id, queueNumber: queueNumber(person.id) });
+    return reply({ id: person.id, name: person.name, answers: person.answers, queueNumber: queueNumber(person.id) });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
   if (questionnaire || route === 'results' || route === 'results-unlock' || route === 'queue' || route === 'judge-slots') {
@@ -132,7 +142,7 @@ async function demoFetch(url, options = {}) {
         return save({ admissions: selected });
       }
       const applicants = resultsUnlocked ? seed.applicants.map(summarize)
-        : seed.applicants.map(({ id, name }) => ({ id, name }));
+        : seed.applicants.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id) }));
       return reply({ judges, applicants, queues: state.queues, judgeCount, interviewCount, interviewNotes, resultsUnlocked,
         ...(resultsUnlocked ? { admissions } : {}) });
     }
@@ -155,6 +165,11 @@ async function demoFetch(url, options = {}) {
     const queue = state.queues[payload.stage];
     if (!queue) return error('請選擇關卡。');
     if (payload.current != null && payload.current === payload.next) return error('目前與下一個號碼須不同。');
+    for (const id of [payload.current, payload.next]) {
+      if (id == null) continue;
+      if (!seed.applicants.some(person => person.id === id)) return error('名單中找不到這位應試者。', 404);
+      if (queueNumber(id) == null) return error('這位應試者尚未報到，無法加入叫號。', 409);
+    }
     state.queues[payload.stage] = { current: payload.current, next: payload.next };
     return save(state.queues[payload.stage]);
   }
@@ -174,7 +189,7 @@ async function demoFetch(url, options = {}) {
     applicants: seed.applicants.map(person => {
       const key = person.id + ':' + judge.id;
       const note = state.interviewNotes?.[key]?.note;
-      return { ...person, review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
+      return { ...person, queueNumber: queueNumber(person.id), review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
     }),
   });
   if (['review', 'interview-note'].includes(route)) {

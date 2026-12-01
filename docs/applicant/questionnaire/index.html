@@ -8,9 +8,9 @@
   <meta name="referrer" content="no-referrer">
   <title>我的問卷回覆 · G 大調合唱團</title>
   <link rel="stylesheet" href="style.css?v=cc368beed406">
-  <script src="demo-api.js?v=f8d5cfe0e1d9" defer></script>
+  <script src="demo-api.js?v=116da8df72e3" defer></script>
   <script src="photo.js?v=99db03b7e5f0" defer></script>
-  <script src="applicant.js?v=7790383cc734" defer></script>
+  <script src="applicant.js?v=71bbaa2dfb84" defer></script>
 </head>
 <body>
   <header><div class="bar">
@@ -26,6 +26,10 @@
     <p id="applicant-status" role="status">載入中…</p>
     <section id="applicant-details" class="panel" hidden>
       <h2 id="applicant-name"></h2>
+      <div class="row">
+        <button id="applicant-check-in" class="primary" type="button">報到</button>
+        <span id="applicant-check-in-status" role="status"></span>
+      </div>
       <div id="applicant-photo"></div>
       <dl id="applicant-answers"></dl>
       <div class="row">
