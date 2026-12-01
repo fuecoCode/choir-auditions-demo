@@ -8,12 +8,17 @@ let snapshot = null;
 let polling = false;
 let own = null;
 let cancelled = false;
+let applicantEvent = null;
+let publicEvent = null;
 if (applicantQueue) {
   numberEditor.hidden = true;
   document.querySelector('#queue-current-link').href = location.pathname;
 } else {
   own = parseNumber(new URLSearchParams(location.search).get('number'));
-  try { own ??= parseNumber(localStorage.getItem('choir-queue-display-number')); } catch {}
+  try {
+    publicEvent = localStorage.getItem('choir-queue-display-event');
+    own ??= parseNumber(localStorage.getItem('choir-queue-display-number'));
+  } catch {}
 }
 
 function parseNumber(value) {
@@ -46,6 +51,9 @@ function renderWaiting(stage, queue, waiting) {
 }
 
 function render() {
+  const event = document.querySelector('#queue-event');
+  setText(event, snapshot?.event?.name ?? '');
+  event.hidden = !event.textContent;
   setText(numberDisplay, cancelled ? '已取消面試' : format(own, applicantQueue ? '尚未報到' : '—'));
   for (const stage of stages) {
     const queue = snapshot?.[stage];
@@ -102,9 +110,10 @@ async function useApplicantSession(signal) {
       return false;
     }
     if (!response.ok) throw new Error();
-    const { queueNumber, cancelled: isCancelled } = await response.json();
+    const { queueNumber, cancelled: isCancelled, event } = await response.json();
     own = queueNumber ?? null;
     cancelled = Boolean(isCancelled);
+    applicantEvent = event?.id ?? null;
     return true;
   } catch {
     setText(statusDisplay, '暫時無法確認登入狀態，請重新整理再試。');
@@ -121,7 +130,28 @@ async function refresh() {
     if (applicantQueue && !await useApplicantSession(controller.signal)) return;
     const response = await fetch('/api/queue', { signal: controller.signal });
     if (!response.ok) throw new Error();
-    snapshot = await response.json();
+    const latest = await response.json();
+    if (applicantQueue && (latest.event?.id ?? null) !== applicantEvent) {
+      snapshot = null;
+      own = null;
+      render();
+      setText(statusDisplay, '場次已切換，正在確認登入狀態。');
+      return;
+    }
+    if (!applicantQueue && latest.event) {
+      if (publicEvent && publicEvent !== latest.event.id) {
+        own = null;
+        numberInput.value = '';
+        numberEditor.open = true;
+        const url = new URL(location.href);
+        url.searchParams.delete('number');
+        history.replaceState(null, '', url);
+        try { localStorage.removeItem('choir-queue-display-number'); } catch {}
+      }
+      publicEvent = latest.event.id;
+      try { localStorage.setItem('choir-queue-display-event', publicEvent); } catch {}
+    }
+    snapshot = latest;
     render();
     setText(statusDisplay, '叫號資訊每 5 秒更新。');
   } catch {

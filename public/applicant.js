@@ -95,6 +95,9 @@ async function initQuestionnaire() {
     if (!response.ok) throw new Error();
     const applicant = await response.json();
     document.querySelector('#applicant-name').textContent = applicant.name;
+    const event = document.querySelector('#applicant-event');
+    event.textContent = applicant.event?.name ?? '';
+    event.hidden = !event.textContent;
     const checkIn = document.querySelector('#applicant-check-in');
     const checkInStatus = document.querySelector('#applicant-check-in-status');
     function showCheckIn(queueNumber, cancelled) {

@@ -1,19 +1,52 @@
 window.choirDemo = {"items": ["音準", "音色", "音感", "視譜", "節奏感"], "notes": ["最低音", "最高音", "聲部", "總評", "備註"], "applicants": [{"id": 1, "name": "晨安", "answers": [["時間戳記", "2026/11/21 下午 07:42:15"], ["電子郵件地址", "chen-an@example.com"], ["在報名前，請先確認本團的性質：\nG大調男聲合唱團是一個以男聲合唱為主的團體，成員包含男同志及 LGBTQ+ 友善夥伴，致力於打造尊重多元、友善共融的團體環境。\n您是否了解並認同本團的組成與團體理念？", "我了解並認同團體理念"], ["請問怎麼稱呼？（本名或暱稱皆可）", "晨安"], ["聯絡電話", "0000000001"], ["居住地區（例如：台北市中山區）", "台北市大同區"], ["年齡（選填）", "28"], ["星座（選填）", "水瓶座"], ["職業（選填）", "文字編輯"], ["可辨識的個人臉照或可當日現場拍攝（僅為方便徵選現場作業使用）", "https://example.com/demo-photos/01.jpg"], ["目前自我認知的聲部是？", "男高音"], ["您目前的視譜能力如何？", "初學程度：認得部分音符與節奏，但需要樂器輔助或他人帶唱"], ["是否有合唱團相關經驗？有的話請簡述參加過的合唱團名稱、大約幾年、聲部；若沒有填寫「無」即可。", "青禾合唱團約2年，男高音"], ["是否曾學習過樂器？有的話請填寫樂器名稱及簡述學習經驗；若沒有填寫「無」即可。", "鋼琴3年"], ["是否有音樂演出或伴奏經驗？有的話請簡述演出經驗；若沒有填寫「無」即可。", "大學合唱成果發表"], ["本次徵選預備演唱自選曲是？（清唱為主，曲目不限於聲樂作品、音樂劇或流行歌；徵選當天也可現場更改）", "月亮代表我的心－鄧麗君"], ["如何得知本團的招生訊息？", "Instagram, 朋友或團員介紹"], ["過去是否聽過本團的演出或影音？", "是"], ["加入本團，是否希望從合唱團獲得或學習什麼？（選填）", "想練習多聲部和聲"], ["本團固定團練時間為每週一晚上19:30～21:30，排練有時會延後結束，您是否能配合？", "可以穩定配合"], ["演出多為週六日時段，演出前可能視狀況加練，您是否能配合？", "是"], ["本團成員包含男同志及友善同志夥伴。團隊有公開社群平台及演出宣傳，部分活動可能拍攝照片或影音。團隊基本上尊重每個成員的個人隱私，但公開活動影像仍可能有被辨識/出櫃的風險。如有機會加入，您對其接受程度為何？", "願意參與公開演出與一般活動拍攝"], ["其它想讓我們知道的事？", "無"]]}, {"id": 2, "name": "小宇", "answers": [["時間戳記", "2026/11/22 上午 11:16:08"], ["電子郵件地址", "hsiao-yu@example.com"], ["在報名前，請先確認本團的性質：\nG大調男聲合唱團是一個以男聲合唱為主的團體，成員包含男同志及 LGBTQ+ 友善夥伴，致力於打造尊重多元、友善共融的團體環境。\n您是否了解並認同本團的組成與團體理念？", "我了解並認同團體理念"], ["請問怎麼稱呼？（本名或暱稱皆可）", "小宇"], ["聯絡電話", "0000000002"], ["居住地區（例如：台北市中山區）", "新北市板橋區"], ["年齡（選填）", "24"], ["星座（選填）", ""], ["職業（選填）", "研究生"], ["可辨識的個人臉照或可當日現場拍攝（僅為方便徵選現場作業使用）", ""], ["目前自我認知的聲部是？", "不確定"], ["您目前的視譜能力如何？", "不熟悉五線譜，需要先聽示範"], ["是否有合唱團相關經驗？有的話請簡述參加過的合唱團名稱、大約幾年、聲部；若沒有填寫「無」即可。", "無"], ["是否曾學習過樂器？有的話請填寫樂器名稱及簡述學習經驗；若沒有填寫「無」即可。", "無"], ["是否有音樂演出或伴奏經驗？有的話請簡述演出經驗；若沒有填寫「無」即可。", "無"], ["本次徵選預備演唱自選曲是？（清唱為主，曲目不限於聲樂作品、音樂劇或流行歌；徵選當天也可現場更改）", "玫瑰少年－蔡依林"], ["如何得知本團的招生訊息？", "Instagram"], ["過去是否聽過本團的演出或影音？", "否"], ["加入本團，是否希望從合唱團獲得或學習什麼？（選填）", "想試試合唱"], ["本團固定團練時間為每週一晚上19:30～21:30，排練有時會延後結束，您是否能配合？", "可以穩定配合"], ["演出多為週六日時段，演出前可能視狀況加練，您是否能配合？", "是"], ["本團成員包含男同志及友善同志夥伴。團隊有公開社群平台及演出宣傳，部分活動可能拍攝照片或影音。團隊基本上尊重每個成員的個人隱私，但公開活動影像仍可能有被辨識/出櫃的風險。如有機會加入，您對其接受程度為何？", "希望公開照片或影片前先告知"], ["其它想讓我們知道的事？", "想在徵選當天現場拍照"]]}, {"id": 3, "name": "阿澄", "answers": [["時間戳記", "2026/11/23 下午 09:03:27"], ["電子郵件地址", "a-cheng@example.com"], ["在報名前，請先確認本團的性質：\nG大調男聲合唱團是一個以男聲合唱為主的團體，成員包含男同志及 LGBTQ+ 友善夥伴，致力於打造尊重多元、友善共融的團體環境。\n您是否了解並認同本團的組成與團體理念？", "我了解並認同團體理念"], ["請問怎麼稱呼？（本名或暱稱皆可）", "阿澄"], ["聯絡電話", "0000000003"], ["居住地區（例如：台北市中山區）", "台北市文山區"], ["年齡（選填）", "31"], ["星座（選填）", "雙子座"], ["職業（選填）", "平面設計"], ["可辨識的個人臉照或可當日現場拍攝（僅為方便徵選現場作業使用）", "https://example.com/demo-photos/03.jpg"], ["目前自我認知的聲部是？", "男低音"], ["您目前的視譜能力如何？", "能讀音符與節奏，遇到轉調需要多練幾次"], ["是否有合唱團相關經驗？有的話請簡述參加過的合唱團名稱、大約幾年、聲部；若沒有填寫「無」即可。", "白石合唱團3年，男低音"], ["是否曾學習過樂器？有的話請填寫樂器名稱及簡述學習經驗；若沒有填寫「無」即可。", "吉他，自學2年"], ["是否有音樂演出或伴奏經驗？有的話請簡述演出經驗；若沒有填寫「無」即可。", "小型校園演出伴奏"], ["本次徵選預備演唱自選曲是？（清唱為主，曲目不限於聲樂作品、音樂劇或流行歌；徵選當天也可現場更改）", "晚安台灣－滅火器"], ["如何得知本團的招生訊息？", "Facebook, 現場演出"], ["過去是否聽過本團的演出或影音？", "是"], ["加入本團，是否希望從合唱團獲得或學習什麼？（選填）", "想唱無伴奏合唱"], ["本團固定團練時間為每週一晚上19:30～21:30，排練有時會延後結束，您是否能配合？", "可以穩定配合"], ["演出多為週六日時段，演出前可能視狀況加練，您是否能配合？", "是"], ["本團成員包含男同志及友善同志夥伴。團隊有公開社群平台及演出宣傳，部分活動可能拍攝照片或影音。團隊基本上尊重每個成員的個人隱私，但公開活動影像仍可能有被辨識/出櫃的風險。如有機會加入，您對其接受程度為何？", "可接受演出記錄，近拍希望先確認"], ["其它想讓我們知道的事？", "無"]]}, {"id": 4, "name": "以樂", "answers": [["時間戳記", "2026/11/24 下午 06:51:36"], ["電子郵件地址", "yi-le@example.com"], ["在報名前，請先確認本團的性質：\nG大調男聲合唱團是一個以男聲合唱為主的團體，成員包含男同志及 LGBTQ+ 友善夥伴，致力於打造尊重多元、友善共融的團體環境。\n您是否了解並認同本團的組成與團體理念？", "我了解並認同團體理念"], ["請問怎麼稱呼？（本名或暱稱皆可）", "以樂"], ["聯絡電話", "0000000004"], ["居住地區（例如：台北市中山區）", "桃園市桃園區"], ["年齡（選填）", ""], ["星座（選填）", ""], ["職業（選填）", "工程師"], ["可辨識的個人臉照或可當日現場拍攝（僅為方便徵選現場作業使用）", ""], ["目前自我認知的聲部是？", "男高音"], ["您目前的視譜能力如何？", "初學程度：認得部分音符與節奏，但需要樂器輔助或他人帶唱"], ["是否有合唱團相關經驗？有的話請簡述參加過的合唱團名稱、大約幾年、聲部；若沒有填寫「無」即可。", "校園合唱社1年，男高音"], ["是否曾學習過樂器？有的話請填寫樂器名稱及簡述學習經驗；若沒有填寫「無」即可。", "無"], ["是否有音樂演出或伴奏經驗？有的話請簡述演出經驗；若沒有填寫「無」即可。", "無"], ["本次徵選預備演唱自選曲是？（清唱為主，曲目不限於聲樂作品、音樂劇或流行歌；徵選當天也可現場更改）", "小幸運－田馥甄"], ["如何得知本團的招生訊息？", "朋友或團員介紹"], ["過去是否聽過本團的演出或影音？", "是"], ["加入本團，是否希望從合唱團獲得或學習什麼？（選填）", ""], ["本團固定團練時間為每週一晚上19:30～21:30，排練有時會延後結束，您是否能配合？", "通常可以，偶爾有晚班"], ["演出多為週六日時段，演出前可能視狀況加練，您是否能配合？", "否"], ["本團成員包含男同志及友善同志夥伴。團隊有公開社群平台及演出宣傳，部分活動可能拍攝照片或影音。團隊基本上尊重每個成員的個人隱私，但公開活動影像仍可能有被辨識/出櫃的風險。如有機會加入，您對其接受程度為何？", "希望避免公開個人近照"], ["其它想讓我們知道的事？", "週日較能配合，週六需先排班"]]}, {"id": 5, "name": "允光", "answers": [["時間戳記", "2026/11/25 下午 08:25:10"], ["電子郵件地址", "yun-guang@example.com"], ["在報名前，請先確認本團的性質：\nG大調男聲合唱團是一個以男聲合唱為主的團體，成員包含男同志及 LGBTQ+ 友善夥伴，致力於打造尊重多元、友善共融的團體環境。\n您是否了解並認同本團的組成與團體理念？", "我了解並認同團體理念"], ["請問怎麼稱呼？（本名或暱稱皆可）", "允光"], ["聯絡電話", "0000000005"], ["居住地區（例如：台北市中山區）", "新北市新店區"], ["年齡（選填）", "35"], ["星座（選填）", "天秤座"], ["職業（選填）", "國小教師"], ["可辨識的個人臉照或可當日現場拍攝（僅為方便徵選現場作業使用）", "https://example.com/demo-photos/05.jpg"], ["目前自我認知的聲部是？", "男低音"], ["您目前的視譜能力如何？", "能自己看譜練習，拍號改變時需要確認"], ["是否有合唱團相關經驗？有的話請簡述參加過的合唱團名稱、大約幾年、聲部；若沒有填寫「無」即可。", "河岸合唱團約5年，男低音"], ["是否曾學習過樂器？有的話請填寫樂器名稱及簡述學習經驗；若沒有填寫「無」即可。", "長笛4年"], ["是否有音樂演出或伴奏經驗？有的話請簡述演出經驗；若沒有填寫「無」即可。", "社區音樂會合唱及長笛演出"], ["本次徵選預備演唱自選曲是？（清唱為主，曲目不限於聲樂作品、音樂劇或流行歌；徵選當天也可現場更改）", "望春風"], ["如何得知本團的招生訊息？", "Facebook, Instagram"], ["過去是否聽過本團的演出或影音？", "否"], ["加入本團，是否希望從合唱團獲得或學習什麼？（選填）", "想改善聲部平衡"], ["本團固定團練時間為每週一晚上19:30～21:30，排練有時會延後結束，您是否能配合？", "可以穩定配合"], ["演出多為週六日時段，演出前可能視狀況加練，您是否能配合？", "是"], ["本團成員包含男同志及友善同志夥伴。團隊有公開社群平台及演出宣傳，部分活動可能拍攝照片或影音。團隊基本上尊重每個成員的個人隱私，但公開活動影像仍可能有被辨識/出櫃的風險。如有機會加入，您對其接受程度為何？", "可接受公開演出及團體照"], ["其它想讓我們知道的事？", "無"]]}, {"id": 6, "name": "柏森", "answers": [["時間戳記", "2026/11/26 上午 10:09:43"], ["電子郵件地址", "bo-sen@example.com"], ["在報名前，請先確認本團的性質：\nG大調男聲合唱團是一個以男聲合唱為主的團體，成員包含男同志及 LGBTQ+ 友善夥伴，致力於打造尊重多元、友善共融的團體環境。\n您是否了解並認同本團的組成與團體理念？", "我了解並認同團體理念"], ["請問怎麼稱呼？（本名或暱稱皆可）", "柏森"], ["聯絡電話", "0000000006"], ["居住地區（例如：台北市中山區）", "基隆市仁愛區"], ["年齡（選填）", ""], ["星座（選填）", ""], ["職業（選填）", ""], ["可辨識的個人臉照或可當日現場拍攝（僅為方便徵選現場作業使用）", ""], ["目前自我認知的聲部是？", "不確定"], ["您目前的視譜能力如何？", "初學程度：認得部分音符與節奏，但需要樂器輔助或他人帶唱"], ["是否有合唱團相關經驗？有的話請簡述參加過的合唱團名稱、大約幾年、聲部；若沒有填寫「無」即可。", "無"], ["是否曾學習過樂器？有的話請填寫樂器名稱及簡述學習經驗；若沒有填寫「無」即可。", "烏克麗麗，自學約半年"], ["是否有音樂演出或伴奏經驗？有的話請簡述演出經驗；若沒有填寫「無」即可。", "朋友聚會唱過幾次"], ["本次徵選預備演唱自選曲是？（清唱為主，曲目不限於聲樂作品、音樂劇或流行歌；徵選當天也可現場更改）", "想見你想見你想見你－八三夭"], ["如何得知本團的招生訊息？", "Instagram, 朋友或團員介紹"], ["過去是否聽過本團的演出或影音？", "是"], ["加入本團，是否希望從合唱團獲得或學習什麼？（選填）", "建立固定練習習慣"], ["本團固定團練時間為每週一晚上19:30～21:30，排練有時會延後結束，您是否能配合？", "可以穩定配合"], ["演出多為週六日時段，演出前可能視狀況加練，您是否能配合？", "是"], ["本團成員包含男同志及友善同志夥伴。團隊有公開社群平台及演出宣傳，部分活動可能拍攝照片或影音。團隊基本上尊重每個成員的個人隱私，但公開活動影像仍可能有被辨識/出櫃的風險。如有機會加入，您對其接受程度為何？", "希望先了解公開影像的使用方式"], ["其它想讓我們知道的事？", "到場會提早十分鐘"]]}], "state": {"judges": {}, "reviews": {"1:1": {"scores": [6, 8, 6, 9, 8], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}, "1:2": {"scores": [7, 8, 6, 9, 8], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}, "1:3": {"scores": [8, 8, 6, 9, 8], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}, "2:1": {"scores": [9, 6, 6, 7, 6], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}, "2:2": {"scores": [9, 6, 6, 7, 6], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}, "2:3": {"scores": [9, 6, 6, 7, 6], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}, "3:1": {"scores": [8, 9, 9, 7, 8], "notes": ["C3", "G4", "Tenor 1", "展示評語", ""], "updated": "2026-11-27 12:00:00"}}, "photos": {}, "checkins": {"2": 1, "3": 2, "4": 3, "5": 4}, "queues": {"interview": {"current": 2, "next": 3}, "audition": {"current": 4, "next": 5}}}};
 const demoKey = 'choir-pages-demo-v1';
+const demoEventsKey = 'choir-pages-events-v1';
 
 async function demoFetch(url, options = {}) {
   const route = url.replace(/^\/api\//, '');
   const payload = options.body ? JSON.parse(options.body) : null;
-  const auth = new Headers(options.headers).get('Authorization');
+  const headers = new Headers(options.headers);
+  const auth = headers.get('Authorization');
   const token = auth?.replace(/^Bearer /, '');
   const seed = window.choirDemo;
-  const state = JSON.parse(localStorage.getItem(demoKey)) || structuredClone(seed.state);
   const reply = (data, status = 200) => new Response(JSON.stringify(data), {
     status, headers: { 'Content-Type': 'application/json' },
   });
   const error = (message, status = 400) => reply({ error: message }, status);
+  const catalog = JSON.parse(localStorage.getItem(demoEventsKey)) ??
+    { events: [{ id: 'default', name: '原有場次' }], activeEvent: 'default' };
+  if (route === 'events') {
+    if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (options.method !== 'POST') return reply(catalog);
+    if (payload?.action === 'create') {
+      const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+      if (!name || name.length > 80 || /[\u0000-\u001f]/.test(payload.name)) return error('場次名稱須為 1 至 80 字。');
+      if (catalog.events.some(event => event.name === name)) return error('已有同名場次。', 409);
+      const event = { id: crypto.randomUUID(), name };
+      catalog.events.push(event);
+      localStorage.setItem(demoEventsKey, JSON.stringify(catalog));
+      return reply({ event });
+    }
+    if (payload?.action === 'activate') {
+      if (!catalog.events.some(event => event.id === payload.event)) return error('找不到指定的場次。', 404);
+      if (catalog.activeEvent !== payload.previous) return error('目前場次已切換，請重新整理後再操作。', 409);
+      catalog.activeEvent = payload.event;
+      localStorage.setItem(demoEventsKey, JSON.stringify(catalog));
+      return reply({ activeEvent: catalog.activeEvent });
+    }
+    return error('請選擇場次操作。');
+  }
+  const event = catalog.events.find(event => event.id === catalog.activeEvent);
+  const original = event.id === 'default';
+  const stateKey = original ? demoKey : demoKey + '-' + event.id;
+  const applicantsForEvent = original ? seed.applicants : [];
+  const state = JSON.parse(localStorage.getItem(stateKey)) ?? (original ? structuredClone(seed.state) :
+    { judges: {}, reviews: {}, photos: {}, checkins: {}, queues: {} });
+  const expectedEvent = headers.get('X-Choir-Event');
+  const eventMatches = expectedEvent === event.id || (original && expectedEvent === null);
+  const staleEvent = () => error('目前場次已切換，請重新整理後再操作。', 409);
   function save(data) {
-    localStorage.setItem(demoKey, JSON.stringify(state));
+    localStorage.setItem(stateKey, JSON.stringify(state));
     return reply(data);
   }
   const fieldKey = label => label.normalize('NFKC').replace(/\s+/g, '').replace(/^:+|:+$/g, '').toLowerCase();
@@ -23,7 +56,7 @@ async function demoFetch(url, options = {}) {
   const visibleAnswers = person => person.answers.filter(([label]) => fieldVisible(fieldKey(label)));
   const questionnaireFields = () => {
     const fields = new Map();
-    for (const { answers } of seed.applicants) {
+    for (const { answers } of applicantsForEvent) {
       for (const [label] of answers) {
         const key = fieldKey(label);
         if (!fields.has(key)) fields.set(key, { key, label, visible: fieldVisible(key) });
@@ -50,7 +83,7 @@ async function demoFetch(url, options = {}) {
     const { current = null, revision = 0, calls = 0, completed = [], skipped = {}, undo = null } = state.queues[stage] ?? {};
     return { current, revision, calls, completed, skipped, undo };
   };
-  const waitingPeople = () => seed.applicants.filter(({ id }) => queueNumber(id) != null && !cancelled(id))
+  const waitingPeople = () => applicantsForEvent.filter(({ id }) => queueNumber(id) != null && !cancelled(id))
     .map(({ id, name }) => ({ id, name, number: queueNumber(id) })).sort((a, b) => a.number - b.number);
   const nextPerson = (people, { current, calls, completed, skipped }) => {
     const returning = people.filter(({ id }) => id !== current && skipped[id] != null)
@@ -113,12 +146,13 @@ async function demoFetch(url, options = {}) {
       total: means?.reduce((sum, value) => sum + value, 0) ?? null };
   };
 
-  if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true });
+  if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true, event });
   if (route === 'staff-access') {
     return payload?.password === 'demo'
       ? reply({ admin: true, judge: true }) : error('工作人員密碼有誤。', 401);
   }
   if (route === 'join') {
+    if (!eventMatches) return staleEvent();
     const stage = payload?.stage ?? 'audition';
     if (!slots.some(slot => slot.stage === stage && slot.id === payload?.id) ||
         typeof payload.name !== 'string' || !payload.name.trim() || payload.name.trim().length > 40) {
@@ -127,25 +161,26 @@ async function demoFetch(url, options = {}) {
     if (payload.password !== 'demo') return error('面試官密碼有誤。', 401);
     const key = judgeKey({ stage, id: payload.id });
     state.judges[key] = payload.name.trim();
-    return save({ token: 'staff-judge-' + key });
+    return save({ token: 'staff-judge-' + event.id + ':' + key });
   }
-  if (route === 'queue' && options.method !== 'POST') return reply(queueStatus(true));
+  if (route === 'queue' && options.method !== 'POST') return reply({ ...queueStatus(true), event });
   if (route === 'applicant' && payload) {
     const matchName = value => value.trim().normalize('NFKC').toLowerCase();
     const phone = value => String(value ?? '').normalize('NFKC').replace(/[\s()-]/g, '').replace(/^\+8860?/, '0');
     const entered = phone(payload.phone);
-    const matches = seed.applicants.filter(applicant =>
+    const matches = applicantsForEvent.filter(applicant =>
       typeof payload.name === 'string' && matchName(applicant.name) === matchName(payload.name) &&
       /^[0-9]{10}$/.test(entered) && phone(applicant.answers.find(([label]) => label === '聯絡電話')?.[1]) === entered);
     if (matches.length !== 1) return error('姓名或手機號碼不符。請使用報名時填寫的資料。', 401);
     const { id } = matches[0];
     const applicantToken = crypto.randomUUID();
-    sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id }));
+    sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id, event: event.id }));
     return reply({ id, token: applicantToken });
   }
   if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo', 'applicant-check-in'].includes(route)) {
     const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));
-    const person = session?.token === token && seed.applicants.find(applicant => applicant.id === session.id);
+    const person = session?.token === token && (session.event ?? 'default') === event.id &&
+      applicantsForEvent.find(applicant => applicant.id === session.id);
     if (route === 'applicant-logout') {
       if (person) sessionStorage.removeItem('choir-demo-applicant');
       return reply({ ok: true });
@@ -168,18 +203,19 @@ async function demoFetch(url, options = {}) {
       return save({ queueNumber: assigned });
     }
     const status = { id: person.id, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id) };
-    if (route === 'applicant-session') return reply(status);
-    return reply({ ...status, name: person.name, answers: visibleAnswers(person) });
+    if (route === 'applicant-session') return reply({ ...status, event });
+    return reply({ ...status, name: person.name, answers: visibleAnswers(person), event });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
   if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields',
     'queue-control', 'applicant-status'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (!eventMatches) return staleEvent();
     if (route === 'queue-control' && options.method !== 'POST') return reply(queueStatus());
     if (route === 'applicant-status' && options.method === 'POST') {
       const { applicant, cancelled: isCancelled } = payload ?? {};
       if (!Number.isInteger(applicant) || typeof isCancelled !== 'boolean') return error('請提供有效的應試者及狀態。');
-      if (!seed.applicants.some(({ id }) => id === applicant)) return error('名單中找不到這位應試者。', 404);
+      if (!applicantsForEvent.some(({ id }) => id === applicant)) return error('名單中找不到這位應試者。', 404);
       state.cancelledApplicants ??= {};
       if (isCancelled) {
         state.cancelledApplicants[applicant] = true;
@@ -195,7 +231,7 @@ async function demoFetch(url, options = {}) {
     if (questionnaire) {
       if (options.method === 'POST') return error('操作有誤。');
       if (questionnaire[2]) return photoResponse(state.photos[questionnaire[1]] ?? state.submittedPhotos?.[questionnaire[1]]);
-      const person = seed.applicants.find(applicant => applicant.id === Number(questionnaire[1]));
+      const person = applicantsForEvent.find(applicant => applicant.id === Number(questionnaire[1]));
       return person ? reply({ ...person, answers: visibleAnswers(person) }) : error('找不到這位應試者。', 404);
     }
     if (route === 'questionnaire-fields' && options.method === 'POST') {
@@ -215,12 +251,12 @@ async function demoFetch(url, options = {}) {
       if (payload?.finished !== true) return error('請先確認本場測試已結束。');
       if (payload.password !== 'demo-results') return error('評分總表密碼有誤。', 403);
       const key = crypto.randomUUID();
-      sessionStorage.setItem('choir-demo-results-token', key);
+      sessionStorage.setItem('choir-demo-results-token-' + event.id, key);
       return reply({ token: key });
     }
     if (route === 'results') {
       const key = new Headers(options.headers).get('X-Results-Token');
-      const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token') === key);
+      const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token-' + event.id) === key);
       const admissions = state.admissions ?? {};
       if (options.method === 'POST') {
         if (!resultsUnlocked) return error('請重新解鎖評分總表。', 403);
@@ -231,14 +267,14 @@ async function demoFetch(url, options = {}) {
         const voices = ['Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2'];
         if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
             Object.entries(selected).some(([id, voice]) =>
-              !seed.applicants.some(person => String(person.id) === id) || !voices.includes(voice))) {
+              !applicantsForEvent.some(person => String(person.id) === id) || !voices.includes(voice))) {
           return error('請確認受試編號並為每位錄取者選擇最終聲部。');
         }
         state.admissions = selected;
         return save({ admissions: selected });
       }
-      const applicants = resultsUnlocked ? seed.applicants.map(summarize)
-        : seed.applicants.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
+      const applicants = resultsUnlocked ? applicantsForEvent.map(summarize)
+        : applicantsForEvent.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
       return reply({ judges, applicants, queues: queueStatus(), judgeCount, interviewCount, interviewNotes, resultsUnlocked,
         questionnaireFields: questionnaireFields(),
         ...(resultsUnlocked ? { admissions } : {}) });
@@ -312,20 +348,23 @@ async function demoFetch(url, options = {}) {
     state.queues[stage] = queue;
     return save(queueStatus());
   }
-  const judge = judges.find(person => token === 'staff-judge-' + judgeKey(person));
+  const judge = judges.find(person => {
+    const key = judgeKey(person);
+    return token === 'staff-judge-' + event.id + ':' + key || (original && token === 'staff-judge-' + key);
+  });
   if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
   const interview = judge.stage === 'interview';
   const notesPath = route.match(/^interview-notes\/([1-9][0-9]{0,8})$/);
   if (notesPath && options.method !== 'POST') {
     if (interview) return error('此考官類型無法查閱這項紀錄。', 403);
     const applicant = Number(notesPath[1]);
-    if (!seed.applicants.some(person => person.id === applicant)) return error('找不到應試者。', 404);
+    if (!applicantsForEvent.some(person => person.id === applicant)) return error('找不到應試者。', 404);
     return reply({ notes: interviewNotes.filter(entry => entry.applicant === applicant)
       .map(({ judge: id, note }) => ({ id, name: state.judges[judgeKey({ stage: 'interview', id })], note })) });
   }
   if (route === 'roster') return reply({
     judge: { ...judge, goldenApplicant: interview ? null : state.goldenChoices?.[judge.id] ?? null },
-    applicants: seed.applicants.map(person => {
+    applicants: applicantsForEvent.map(person => {
       const key = person.id + ':' + judge.id;
       const note = state.interviewNotes?.[key]?.note;
       return { ...person, answers: visibleAnswers(person), queueNumber: queueNumber(person.id), cancelled: cancelled(person.id),
@@ -334,7 +373,7 @@ async function demoFetch(url, options = {}) {
   });
   if (['review', 'interview-note'].includes(route)) {
     if (interview !== (route === 'interview-note')) return error('此考官類型無法提交這項紀錄。', 403);
-    if (!seed.applicants.some(person => person.id === payload?.applicant)) return error('找不到應試者。', 404);
+    if (!applicantsForEvent.some(person => person.id === payload?.applicant)) return error('找不到應試者。', 404);
   }
   if (route === 'interview-note') {
     const note = typeof payload.note === 'string' ? payload.note.trim() : '';

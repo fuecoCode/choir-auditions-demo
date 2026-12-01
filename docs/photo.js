@@ -48,7 +48,7 @@ function questionnairePhoto(value) {
   return null;
 }
 
-function photoSection(person, path, token, { readOnly = false } = {}) {
+function photoSection(person, path, token, { readOnly = false, eventId } = {}) {
   function element(tag, attrs, ...children) {
     const node = Object.assign(document.createElement(tag), attrs);
     node.append(...children.filter(child => child != null));
@@ -96,6 +96,7 @@ function photoSection(person, path, token, { readOnly = false } = {}) {
 
   async function loadPhoto() {
     const headers = { Authorization: 'Bearer ' + token };
+    if (eventId) headers['X-Choir-Event'] = eventId;
     if (etag) headers['If-None-Match'] = etag;
     const response = await demoFetch('/api/' + path, { headers, cache: 'no-store' });
     if (response.status === 304) return;

@@ -22,7 +22,8 @@ function element(tag, properties = {}, ...children) {
 
 const heading = (title, subtitle) => element('div', {},
   config.demo ? element('small', { textContent: '展示模式 · 虛構資料' }) : null,
-  element('h1', { textContent: title }), element('p', { className: 'muted', textContent: subtitle }));
+  element('h1', { textContent: title }),
+  element('p', { className: 'muted', textContent: [config.event?.name, subtitle].filter(Boolean).join(' · ') }));
 const panel = (...children) => element('section', { className: 'panel' }, children);
 const label = (text, control) => element('label', {}, text, control);
 const button = (text, onclick, className = '') => element('button', {
@@ -34,9 +35,10 @@ const judgeStages = { audition: '試唱', interview: '面談' };
 const number = id => String(id).padStart(2, '0');
 const queueLabel = person => person?.queueNumber == null ? '尚未報到' : number(person.queueNumber) + ' 號';
 
-async function api(path, token, body) {
+async function api(path, token, body, eventId = config?.event?.id) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
+  if (eventId) headers['X-Choir-Event'] = eventId;
   if (path === 'results' && resultsToken) headers['X-Results-Token'] = resultsToken;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/api/' + path, {
@@ -96,8 +98,11 @@ async function show() {
         if (request === viewRequest) showStaffQuestionnaire(person);
         return;
       }
-      const result = await api('results', adminKey);
-      if (request === viewRequest) showResults(result);
+      const [result, events] = await Promise.all([api('results', adminKey), api('events', adminKey)]);
+      if (request === viewRequest) {
+        if (events.activeEvent !== config.event.id) throw new Error('目前場次已切換，請重試。');
+        showResults(result, events);
+      }
     } else {
       if (!judgeToken) return showJoin();
       const result = await api('roster', judgeToken);
@@ -121,8 +126,10 @@ function questionnaireLink(id, name) {
 
 function showStaffQuestionnaire(person) {
   const title = element('h1', { tabIndex: -1 }, '報名編號 ' + number(person.id) + ' · ' + person.name);
-  const photo = photoSection(person, 'staff-questionnaire/' + person.id + '/photo', adminKey, { readOnly: true });
+  const photo = photoSection(person, 'staff-questionnaire/' + person.id + '/photo', adminKey,
+    { readOnly: true, eventId: config.event.id });
   app.replaceChildren(element('a', { href: '#', className: 'action-link' }, '返回招生管理'), title,
+    element('p', { className: 'muted' }, config.event.name),
     panel(photo), panel(element('h2', {}, '問卷回答'), renderQuestionnaire(person.answers)));
   title.focus();
 }
@@ -482,8 +489,9 @@ function queueControls(queues) {
         queues = latest;
         render();
       }
-    } catch {
-      if (previousOperation === operation) status.textContent = '暫時無法更新叫號資訊，正在重試。';
+    } catch (error) {
+      if (previousOperation === operation) status.textContent = error.status === 409 ? error.message :
+        '暫時無法更新叫號資訊，正在重試。';
     } finally {
       polling = false;
     }
@@ -676,61 +684,7 @@ function applicantRosterPanel(applicants) {
       person.queueNumber == null ? '尚未報到' : '已報到', person.queueNumber == null ? '—' : number(person.queueNumber),
       element('div', { className: 'row' }, person.cancelled ? '已取消面試' : '可面試', change)];
   });
-  if (config.staticDemo || applicants.some(person => !person.removalRevision)) {
-    return panel(title, dataTable(headers, rows));
-  }
-
-  const preview = element('div');
-  const status = element('p', { ariaLive: 'polite' });
-  const selection = applicants.map(person => {
-    const checkbox = element('input', {
-      type: 'checkbox', className: 'admission-checkbox',
-      ariaLabel: '選取 ' + number(person.id) + ' 號 ' + person.name,
-      disabled: person.removalReasons.length > 0,
-    });
-    checkbox.onchange = updateSelection;
-    return { person, checkbox };
-  });
-  const eligible = selection.filter(({ checkbox }) => !checkbox.disabled);
-  const toggleAll = button('', () => {
-    const checked = !eligible.every(({ checkbox }) => checkbox.checked);
-    for (const { checkbox } of eligible) checkbox.checked = checked;
-    updateSelection();
-  });
-  const prepare = button('預覽移除名單', () => {
-    const selected = selection.filter(({ checkbox }) => checkbox.checked).map(({ person }) => person);
-    const summary = element('h3', { tabIndex: -1 }, '確認移除 ' + selected.length + ' 位應試者');
-    const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
-    preview.replaceChildren(summary,
-      dataTable(['報名編號', '稱呼'], selected.map(person => [number(person.id), person.name])),
-      element('p', {}, '移除後，本場次將保留這些編號，供日後查核。'),
-      formWith(async () => {
-        const { count } = await api('roster-remove', adminKey, {
-          applicants: selected.map(({ id, removalRevision }) => ({ id, revision: removalRevision })),
-          password: password.value,
-        });
-        await show();
-        notify('已移除 ' + count + ' 位應試者');
-      }, label('評分總表密碼', password),
-      submit('移除 ' + selected.length + ' 位應試者'),
-      button('取消預覽', () => { preview.replaceChildren(); prepare.focus(); })));
-    summary.focus();
-  });
-  function updateSelection() {
-    preview.replaceChildren();
-    const count = eligible.filter(({ checkbox }) => checkbox.checked).length;
-    prepare.disabled = count === 0;
-    toggleAll.disabled = eligible.length === 0;
-    toggleAll.textContent = eligible.length > 0 && count === eligible.length
-      ? '取消全選' : '全選可移除的 ' + eligible.length + ' 位';
-    status.textContent = '已選取 ' + count + ' 位';
-  }
-  updateSelection();
-
-  return panel(title, element('p', { className: 'muted' }, '勾選誤匯且尚未處理的應試者，再預覽移除名單。'),
-    element('div', { className: 'row' }, toggleAll, prepare, status), preview,
-    dataTable(['選取', ...headers, '移除資格'], selection.map(({ person, checkbox }, index) =>
-      [checkbox, ...rows[index], person.removalReasons.join('、') || '可移除'])));
+  return panel(title, dataTable(headers, rows));
 }
 
 function questionnaireSettings(fields) {
@@ -765,8 +719,32 @@ function questionnaireSettings(fields) {
   return panel(element('details', {}, summary, form));
 }
 
+function eventManagement({ events, activeEvent }) {
+  const select = element('select', {}, events.map(event => option(event.id, event.name)));
+  select.value = activeEvent;
+  const activate = formWith(async () => {
+    const selected = events.find(event => event.id === select.value);
+    if (!selected || selected.id === activeEvent) return;
+    if (!confirm('要切換到「' + selected.name + '」嗎？報到、叫號與考官頁會切換到該場。')) return;
+    await api('events', adminKey, { action: 'activate', event: selected.id, previous: activeEvent });
+    resultsToken = '';
+    sessionStorage.removeItem('choir-results-token');
+    await show();
+    notify('已切換至「' + selected.name + '」');
+  }, label('使用中的場次', select), submit('切換場次'));
+  const name = element('input', { required: true, maxLength: 80, autocomplete: 'off' });
+  const create = formWith(async () => {
+    const { event } = await api('events', adminKey, { action: 'create', name: name.value.trim() });
+    await show();
+    notify('已新增「' + event.name + '」');
+  }, label('場次名稱', name), submit('新增場次'));
+  return [panel(element('h2', {}, '切換場次'), activate),
+    panel(element('h2', {}, '新增場次'), element('p', { className: 'muted' },
+      config.staticDemo ? '新增場次會建立空白名單。' : '新增後，請切換到該場次，再匯入該場的應試名單。'), create)];
+}
+
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
-  resultsUnlocked, admissions, questionnaireFields }) {
+  resultsUnlocked, admissions, questionnaireFields }, events) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
@@ -824,6 +802,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   renderTable();
 
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
+  const eventId = config.event.id;
   const importPassword = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
   const importer = element('details', {},
     element('summary', {}, '匯入 Google 表單回覆'),
@@ -832,7 +811,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       if (file.files[0].size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
       const { count } = await api('import', adminKey, {
         csv: await file.files[0].text(), password: importPassword.value,
-      });
+      }, eventId);
       await show();
       notify('已匯入 ' + count + ' 位應試者');
     }, label('CSV 檔案', file), label('評分總表密碼', importPassword), submit('匯入名單')));
@@ -867,6 +846,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       applicantRosterPanel(applicants)],
     ['judges', '考官管理', judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       config.staticDemo ? null : panel(devices)],
+    ['events', '場次管理', ...eventManagement(events)],
   ]);
   app.replaceChildren(heading('招生管理', resultsUnlocked
     ? '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者' : '共 ' + applicants.length + ' 位應試者'),

@@ -1,18 +1,51 @@
 const demoKey = 'choir-pages-demo-v1';
+const demoEventsKey = 'choir-pages-events-v1';
 
 async function demoFetch(url, options = {}) {
   const route = url.replace(/^\/api\//, '');
   const payload = options.body ? JSON.parse(options.body) : null;
-  const auth = new Headers(options.headers).get('Authorization');
+  const headers = new Headers(options.headers);
+  const auth = headers.get('Authorization');
   const token = auth?.replace(/^Bearer /, '');
   const seed = window.choirDemo;
-  const state = JSON.parse(localStorage.getItem(demoKey)) || structuredClone(seed.state);
   const reply = (data, status = 200) => new Response(JSON.stringify(data), {
     status, headers: { 'Content-Type': 'application/json' },
   });
   const error = (message, status = 400) => reply({ error: message }, status);
+  const catalog = JSON.parse(localStorage.getItem(demoEventsKey)) ??
+    { events: [{ id: 'default', name: '原有場次' }], activeEvent: 'default' };
+  if (route === 'events') {
+    if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (options.method !== 'POST') return reply(catalog);
+    if (payload?.action === 'create') {
+      const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+      if (!name || name.length > 80 || /[\u0000-\u001f]/.test(payload.name)) return error('場次名稱須為 1 至 80 字。');
+      if (catalog.events.some(event => event.name === name)) return error('已有同名場次。', 409);
+      const event = { id: crypto.randomUUID(), name };
+      catalog.events.push(event);
+      localStorage.setItem(demoEventsKey, JSON.stringify(catalog));
+      return reply({ event });
+    }
+    if (payload?.action === 'activate') {
+      if (!catalog.events.some(event => event.id === payload.event)) return error('找不到指定的場次。', 404);
+      if (catalog.activeEvent !== payload.previous) return error('目前場次已切換，請重新整理後再操作。', 409);
+      catalog.activeEvent = payload.event;
+      localStorage.setItem(demoEventsKey, JSON.stringify(catalog));
+      return reply({ activeEvent: catalog.activeEvent });
+    }
+    return error('請選擇場次操作。');
+  }
+  const event = catalog.events.find(event => event.id === catalog.activeEvent);
+  const original = event.id === 'default';
+  const stateKey = original ? demoKey : demoKey + '-' + event.id;
+  const applicantsForEvent = original ? seed.applicants : [];
+  const state = JSON.parse(localStorage.getItem(stateKey)) ?? (original ? structuredClone(seed.state) :
+    { judges: {}, reviews: {}, photos: {}, checkins: {}, queues: {} });
+  const expectedEvent = headers.get('X-Choir-Event');
+  const eventMatches = expectedEvent === event.id || (original && expectedEvent === null);
+  const staleEvent = () => error('目前場次已切換，請重新整理後再操作。', 409);
   function save(data) {
-    localStorage.setItem(demoKey, JSON.stringify(state));
+    localStorage.setItem(stateKey, JSON.stringify(state));
     return reply(data);
   }
   const fieldKey = label => label.normalize('NFKC').replace(/\s+/g, '').replace(/^:+|:+$/g, '').toLowerCase();
@@ -22,7 +55,7 @@ async function demoFetch(url, options = {}) {
   const visibleAnswers = person => person.answers.filter(([label]) => fieldVisible(fieldKey(label)));
   const questionnaireFields = () => {
     const fields = new Map();
-    for (const { answers } of seed.applicants) {
+    for (const { answers } of applicantsForEvent) {
       for (const [label] of answers) {
         const key = fieldKey(label);
         if (!fields.has(key)) fields.set(key, { key, label, visible: fieldVisible(key) });
@@ -49,7 +82,7 @@ async function demoFetch(url, options = {}) {
     const { current = null, revision = 0, calls = 0, completed = [], skipped = {}, undo = null } = state.queues[stage] ?? {};
     return { current, revision, calls, completed, skipped, undo };
   };
-  const waitingPeople = () => seed.applicants.filter(({ id }) => queueNumber(id) != null && !cancelled(id))
+  const waitingPeople = () => applicantsForEvent.filter(({ id }) => queueNumber(id) != null && !cancelled(id))
     .map(({ id, name }) => ({ id, name, number: queueNumber(id) })).sort((a, b) => a.number - b.number);
   const nextPerson = (people, { current, calls, completed, skipped }) => {
     const returning = people.filter(({ id }) => id !== current && skipped[id] != null)
@@ -112,12 +145,13 @@ async function demoFetch(url, options = {}) {
       total: means?.reduce((sum, value) => sum + value, 0) ?? null };
   };
 
-  if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true });
+  if (route === 'config') return reply({ slots, items: seed.items, notes: seed.notes, max: 10, demo: true, staticDemo: true, event });
   if (route === 'staff-access') {
     return payload?.password === 'demo'
       ? reply({ admin: true, judge: true }) : error('工作人員密碼有誤。', 401);
   }
   if (route === 'join') {
+    if (!eventMatches) return staleEvent();
     const stage = payload?.stage ?? 'audition';
     if (!slots.some(slot => slot.stage === stage && slot.id === payload?.id) ||
         typeof payload.name !== 'string' || !payload.name.trim() || payload.name.trim().length > 40) {
@@ -126,25 +160,26 @@ async function demoFetch(url, options = {}) {
     if (payload.password !== 'demo') return error('面試官密碼有誤。', 401);
     const key = judgeKey({ stage, id: payload.id });
     state.judges[key] = payload.name.trim();
-    return save({ token: 'staff-judge-' + key });
+    return save({ token: 'staff-judge-' + event.id + ':' + key });
   }
-  if (route === 'queue' && options.method !== 'POST') return reply(queueStatus(true));
+  if (route === 'queue' && options.method !== 'POST') return reply({ ...queueStatus(true), event });
   if (route === 'applicant' && payload) {
     const matchName = value => value.trim().normalize('NFKC').toLowerCase();
     const phone = value => String(value ?? '').normalize('NFKC').replace(/[\s()-]/g, '').replace(/^\+8860?/, '0');
     const entered = phone(payload.phone);
-    const matches = seed.applicants.filter(applicant =>
+    const matches = applicantsForEvent.filter(applicant =>
       typeof payload.name === 'string' && matchName(applicant.name) === matchName(payload.name) &&
       /^[0-9]{10}$/.test(entered) && phone(applicant.answers.find(([label]) => label === '聯絡電話')?.[1]) === entered);
     if (matches.length !== 1) return error('姓名或手機號碼不符。請使用報名時填寫的資料。', 401);
     const { id } = matches[0];
     const applicantToken = crypto.randomUUID();
-    sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id }));
+    sessionStorage.setItem('choir-demo-applicant', JSON.stringify({ token: applicantToken, id, event: event.id }));
     return reply({ id, token: applicantToken });
   }
   if (['applicant', 'applicant-session', 'applicant-logout', 'applicant-photo', 'applicant-check-in'].includes(route)) {
     const session = JSON.parse(sessionStorage.getItem('choir-demo-applicant'));
-    const person = session?.token === token && seed.applicants.find(applicant => applicant.id === session.id);
+    const person = session?.token === token && (session.event ?? 'default') === event.id &&
+      applicantsForEvent.find(applicant => applicant.id === session.id);
     if (route === 'applicant-logout') {
       if (person) sessionStorage.removeItem('choir-demo-applicant');
       return reply({ ok: true });
@@ -167,18 +202,19 @@ async function demoFetch(url, options = {}) {
       return save({ queueNumber: assigned });
     }
     const status = { id: person.id, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id) };
-    if (route === 'applicant-session') return reply(status);
-    return reply({ ...status, name: person.name, answers: visibleAnswers(person) });
+    if (route === 'applicant-session') return reply({ ...status, event });
+    return reply({ ...status, name: person.name, answers: visibleAnswers(person), event });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
   if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields',
     'queue-control', 'applicant-status'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
+    if (!eventMatches) return staleEvent();
     if (route === 'queue-control' && options.method !== 'POST') return reply(queueStatus());
     if (route === 'applicant-status' && options.method === 'POST') {
       const { applicant, cancelled: isCancelled } = payload ?? {};
       if (!Number.isInteger(applicant) || typeof isCancelled !== 'boolean') return error('請提供有效的應試者及狀態。');
-      if (!seed.applicants.some(({ id }) => id === applicant)) return error('名單中找不到這位應試者。', 404);
+      if (!applicantsForEvent.some(({ id }) => id === applicant)) return error('名單中找不到這位應試者。', 404);
       state.cancelledApplicants ??= {};
       if (isCancelled) {
         state.cancelledApplicants[applicant] = true;
@@ -194,7 +230,7 @@ async function demoFetch(url, options = {}) {
     if (questionnaire) {
       if (options.method === 'POST') return error('操作有誤。');
       if (questionnaire[2]) return photoResponse(state.photos[questionnaire[1]] ?? state.submittedPhotos?.[questionnaire[1]]);
-      const person = seed.applicants.find(applicant => applicant.id === Number(questionnaire[1]));
+      const person = applicantsForEvent.find(applicant => applicant.id === Number(questionnaire[1]));
       return person ? reply({ ...person, answers: visibleAnswers(person) }) : error('找不到這位應試者。', 404);
     }
     if (route === 'questionnaire-fields' && options.method === 'POST') {
@@ -214,12 +250,12 @@ async function demoFetch(url, options = {}) {
       if (payload?.finished !== true) return error('請先確認本場測試已結束。');
       if (payload.password !== 'demo-results') return error('評分總表密碼有誤。', 403);
       const key = crypto.randomUUID();
-      sessionStorage.setItem('choir-demo-results-token', key);
+      sessionStorage.setItem('choir-demo-results-token-' + event.id, key);
       return reply({ token: key });
     }
     if (route === 'results') {
       const key = new Headers(options.headers).get('X-Results-Token');
-      const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token') === key);
+      const resultsUnlocked = Boolean(key && sessionStorage.getItem('choir-demo-results-token-' + event.id) === key);
       const admissions = state.admissions ?? {};
       if (options.method === 'POST') {
         if (!resultsUnlocked) return error('請重新解鎖評分總表。', 403);
@@ -230,14 +266,14 @@ async function demoFetch(url, options = {}) {
         const voices = ['Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2'];
         if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
             Object.entries(selected).some(([id, voice]) =>
-              !seed.applicants.some(person => String(person.id) === id) || !voices.includes(voice))) {
+              !applicantsForEvent.some(person => String(person.id) === id) || !voices.includes(voice))) {
           return error('請確認受試編號並為每位錄取者選擇最終聲部。');
         }
         state.admissions = selected;
         return save({ admissions: selected });
       }
-      const applicants = resultsUnlocked ? seed.applicants.map(summarize)
-        : seed.applicants.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
+      const applicants = resultsUnlocked ? applicantsForEvent.map(summarize)
+        : applicantsForEvent.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
       return reply({ judges, applicants, queues: queueStatus(), judgeCount, interviewCount, interviewNotes, resultsUnlocked,
         questionnaireFields: questionnaireFields(),
         ...(resultsUnlocked ? { admissions } : {}) });
@@ -311,20 +347,23 @@ async function demoFetch(url, options = {}) {
     state.queues[stage] = queue;
     return save(queueStatus());
   }
-  const judge = judges.find(person => token === 'staff-judge-' + judgeKey(person));
+  const judge = judges.find(person => {
+    const key = judgeKey(person);
+    return token === 'staff-judge-' + event.id + ':' + key || (original && token === 'staff-judge-' + key);
+  });
   if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
   const interview = judge.stage === 'interview';
   const notesPath = route.match(/^interview-notes\/([1-9][0-9]{0,8})$/);
   if (notesPath && options.method !== 'POST') {
     if (interview) return error('此考官類型無法查閱這項紀錄。', 403);
     const applicant = Number(notesPath[1]);
-    if (!seed.applicants.some(person => person.id === applicant)) return error('找不到應試者。', 404);
+    if (!applicantsForEvent.some(person => person.id === applicant)) return error('找不到應試者。', 404);
     return reply({ notes: interviewNotes.filter(entry => entry.applicant === applicant)
       .map(({ judge: id, note }) => ({ id, name: state.judges[judgeKey({ stage: 'interview', id })], note })) });
   }
   if (route === 'roster') return reply({
     judge: { ...judge, goldenApplicant: interview ? null : state.goldenChoices?.[judge.id] ?? null },
-    applicants: seed.applicants.map(person => {
+    applicants: applicantsForEvent.map(person => {
       const key = person.id + ':' + judge.id;
       const note = state.interviewNotes?.[key]?.note;
       return { ...person, answers: visibleAnswers(person), queueNumber: queueNumber(person.id), cancelled: cancelled(person.id),
@@ -333,7 +372,7 @@ async function demoFetch(url, options = {}) {
   });
   if (['review', 'interview-note'].includes(route)) {
     if (interview !== (route === 'interview-note')) return error('此考官類型無法提交這項紀錄。', 403);
-    if (!seed.applicants.some(person => person.id === payload?.applicant)) return error('找不到應試者。', 404);
+    if (!applicantsForEvent.some(person => person.id === payload?.applicant)) return error('找不到應試者。', 404);
   }
   if (route === 'interview-note') {
     const note = typeof payload.note === 'string' ? payload.note.trim() : '';
