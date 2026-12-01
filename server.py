@@ -819,8 +819,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.update_judge_slots(db, body.get('count'), body.get('stage', 'audition'))
             raise RequestError('操作有誤。', 400)
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
-        notes_path = re.fullmatch(r'/api/interview-notes/([1-9][0-9]{0,8})', self.path) if self.command == 'GET' else None
-        if not (photo_path or notes_path) and route not in (
+        if not photo_path and route not in (
             ('GET', '/api/roster'), ('GET', '/api/judge-live'), ('POST', '/api/review'), ('POST', '/api/interview-note')
         ):
             raise RequestError('找不到頁面。', 404)
@@ -837,16 +836,6 @@ class Handler(BaseHTTPRequestHandler):
             if interview and self.command != 'GET':
                 raise RequestError('面談考官只能查看應試者照片。', 403)
             return self.photo(db, int(photo_path[1]), token, body)
-        if notes_path:
-            if interview:
-                raise RequestError('此考官類型無法查閱這項紀錄。', 403)
-            applicant = int(notes_path[1])
-            if not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
-                raise RequestError('找不到應試者。', 404)
-            return {'notes': [dict(row) for row in db.execute(
-                'SELECT j.id-? AS id, j.name, n.note FROM interview_notes n '
-                'JOIN judges j ON j.id=n.judge WHERE n.applicant=? ORDER BY j.id',
-                (JUDGE_OFFSETS['interview'], applicant))]}
         if route == ('GET', '/api/roster'):
             db.execute('BEGIN')
             roster = [dict(row) for row in db.execute(
@@ -1200,14 +1189,14 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
                   'questionnaireFields': questionnaire_fields(db, questionnaire_visibility(db)),
-                  'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked,
-                  'interviewNotes': [dict(row) for row in db.execute(
-                      'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
-                      'FROM interview_notes n ORDER BY n.applicant, n.judge',
-                      (JUDGE_OFFSETS['interview'],))]}
+                  'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked}
         roster = applicant_roster(db)
         if not unlocked:
             return {**result, 'applicants': roster}
+        result['interviewNotes'] = [dict(row) for row in db.execute(
+            'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
+            'FROM interview_notes n ORDER BY n.applicant, n.judge',
+            (JUDGE_OFFSETS['interview'],))]
         reviews = {}
         for row in db.execute(
             'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '

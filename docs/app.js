@@ -372,27 +372,6 @@ function showReview(judge, person, goldenPerson) {
     element('p', { className: 'muted' }, '音域測試、自選曲、視譜、節奏感。每項 1–' + config.max + ' 分。'), form));
 }
 
-function auditionInterviewNotes(applicant) {
-  const content = element('div', { ariaLive: 'polite' });
-  const refresh = button('更新面談紀錄', load, 'right');
-  async function load() {
-    refresh.disabled = true;
-    content.replaceChildren(element('p', { className: 'muted' }, '載入面談紀錄中…'));
-    try {
-      const { notes } = await api('interview-notes/' + applicant, judgeToken);
-      content.replaceChildren(notes.length ? element('dl', {}, notes.flatMap(({ id, name, note }) =>
-        [element('dt', {}, judgeLabel({ stage: 'interview', id, name })), element('dd', {}, note)]))
-        : element('p', { className: 'muted' }, '尚未收到面談紀錄。'));
-    } catch (error) {
-      content.replaceChildren(element('p', { className: 'error' }, error.message));
-    } finally {
-      refresh.disabled = false;
-    }
-  }
-  load();
-  return panel(element('div', { className: 'row' }, element('h2', {}, '面談紀錄'), refresh), content);
-}
-
 function readOnlySupplement(content) {
   return supplementSection(element('p', { className: 'supplement-content' }, content || '目前沒有現場補充資訊。'));
 }
@@ -418,8 +397,7 @@ function showJudgeForm(judge, person, formPanel) {
     heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(updateSupplements),
     notice,
     element('div', { className: 'columns' },
-      element('div', {}, judge.stage === 'audition' ? auditionInterviewNotes(person.id) : null,
-        panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers, supplement))),
+      element('div', {}, panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers, supplement))),
       formPanel));
 }
 
@@ -611,18 +589,18 @@ function adminSections(sections) {
   return [nav, pages];
 }
 
-function resultsUnlockPanel() {
+function resultsUnlockPanel(title, description) {
   const finished = element('input', { type: 'checkbox', required: true });
   const password = element('input', { type: 'password', required: true, autocomplete: 'off' });
-  return panel(element('h2', {}, '評分總表已鎖定'),
-    element('p', { className: 'muted' }, '本場測試結束後，輸入評分總表專用密碼即可查閱排名、明細及下載。'),
+  return panel(element('h2', {}, title + '已鎖定'),
+    element('p', { className: 'muted' }, description),
     formWith(async () => {
       const { token } = await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
       resultsToken = token;
       sessionStorage.setItem('choir-results-token', token);
       await show();
     }, element('label', { className: 'confirmation' }, finished, '我確認本場測試已結束'),
-    label('評分總表密碼', password), submit('解鎖評分總表')));
+    label('評分總表密碼', password), submit('解鎖' + title)));
 }
 
 function drawScoreChart(container, scores, maxScore, judgeCount) {
@@ -910,8 +888,9 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       button('下載全部考官明細', downloadAll)));
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
-      : [resultsUnlockPanel()])],
-    ['interview', '面談紀錄', interviewNotesPanel(interviewJudges, applicants, interviewNotes)],
+      : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入評分總表專用密碼即可查閱排名、明細及下載。')])],
+    ['interview', '面談紀錄', resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes)
+      : resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入評分總表專用密碼即可查閱及下載面談紀錄。')],
     ['queue', '現場叫號', queueControls(queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
       applicantRosterPanel(applicants)],

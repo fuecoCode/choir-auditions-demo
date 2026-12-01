@@ -140,8 +140,6 @@ async function demoFetch(url, options = {}) {
   const judgeKey = ({ stage, id }) => stage === 'interview' ? 'interview-' + id : String(id);
   const judges = slots.filter(slot => slot.stage === 'audition' || state.judges[judgeKey(slot)])
     .map(({ stage, id }) => ({ stage, id, name: state.judges[judgeKey({ stage, id })] || '展示考官 ' + id }));
-  const interviewNotes = Object.values(state.interviewNotes ?? {})
-    .sort((a, b) => a.applicant - b.applicant || a.judge - b.judge);
   const updatedAt = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
   const summarize = person => {
     const reviews = judges.filter(judge => judge.stage === 'audition').flatMap(judge => {
@@ -300,9 +298,10 @@ async function demoFetch(url, options = {}) {
       }
       const applicants = resultsUnlocked ? applicantsForEvent.map(summarize)
         : applicantsForEvent.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
-      return reply({ judges, applicants, queues: queueStatus(), judgeCount, interviewCount, interviewNotes, resultsUnlocked,
+      return reply({ judges, applicants, queues: queueStatus(), judgeCount, interviewCount, resultsUnlocked,
         questionnaireFields: questionnaireFields(),
-        ...(resultsUnlocked ? { admissions } : {}) });
+        ...(resultsUnlocked ? { admissions, interviewNotes: Object.values(state.interviewNotes ?? {})
+          .sort((a, b) => a.applicant - b.applicant || a.judge - b.judge) } : {}) });
     }
     if (route === 'judge-slots') {
       const count = payload?.count;
@@ -381,14 +380,6 @@ async function demoFetch(url, options = {}) {
   if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
   if (route === 'judge-live' && options.method !== 'POST') return reply({ ...queueStatus(true), supplements });
   const interview = judge.stage === 'interview';
-  const notesPath = route.match(/^interview-notes\/([1-9][0-9]{0,8})$/);
-  if (notesPath && options.method !== 'POST') {
-    if (interview) return error('此考官類型無法查閱這項紀錄。', 403);
-    const applicant = Number(notesPath[1]);
-    if (!applicantsForEvent.some(person => person.id === applicant)) return error('找不到應試者。', 404);
-    return reply({ notes: interviewNotes.filter(entry => entry.applicant === applicant)
-      .map(({ judge: id, note }) => ({ id, name: state.judges[judgeKey({ stage: 'interview', id })], note })) });
-  }
   if (route === 'roster') return reply({
     judge: { ...judge, goldenApplicant: interview ? null : state.goldenChoices?.[judge.id] ?? null },
     applicants: applicantsForEvent.map(person => {
