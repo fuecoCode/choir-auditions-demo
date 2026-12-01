@@ -46,15 +46,18 @@ async function demoFetch(url, options = {}) {
   const stages = ['interview', 'audition'];
   const queuePreviewLimit = 5;
   const stageQueue = stage => {
-    const { current = null, revision = 0, calls = 0, completed = [], skipped = {} } = state.queues[stage] ?? {};
-    return { current, revision, calls, completed, skipped };
+    const { current = null, revision = 0, calls = 0, completed = [], skipped = {}, undo = null } = state.queues[stage] ?? {};
+    return { current, revision, calls, completed, skipped, undo };
   };
   const waitingPeople = () => seed.applicants.filter(({ id }) => queueNumber(id) != null && !cancelled(id))
     .map(({ id, name }) => ({ id, name, number: queueNumber(id) })).sort((a, b) => a.number - b.number);
   const nextPerson = (people, { current, calls, completed, skipped }) => {
-    const ready = people.filter(({ id }) => id !== current && skipped[id] != null && skipped[id] <= calls)
+    const returning = people.filter(({ id }) => id !== current && skipped[id] != null)
       .sort((a, b) => skipped[a.id] - skipped[b.id] || a.number - b.number);
-    return ready[0] ?? people.find(({ id }) => id !== current && !completed.includes(id) && !Object.hasOwn(skipped, id));
+    const firstReturn = returning[0];
+    if (firstReturn && skipped[firstReturn.id] <= calls) return firstReturn;
+    return people.find(({ id }) => id !== current && !completed.includes(id) && !Object.hasOwn(skipped, id))
+      ?? firstReturn;
   };
   function queuePreview(people, queue) {
     let candidates = people;
@@ -79,7 +82,9 @@ async function demoFetch(url, options = {}) {
       return [stage, publicView ? {
         current: current?.number ?? null, next: next?.number ?? null, waiting: waiting.map(person => person.number),
       } : {
-        current, next, waiting, revision: queue.revision,
+        current, next, waiting, revision: queue.revision, undoAction: queue.undo?.action ?? null,
+        rejoinable: people.filter(({ id }) => id !== queue.current &&
+          (queue.completed.includes(id) || Object.hasOwn(queue.skipped, id))),
         skipped: people.filter(({ id }) => Object.hasOwn(queue.skipped, id)).map(person => ({
           ...person, remaining: queue.skipped[person.id] == null ? null : Math.max(0, queue.skipped[person.id] - queue.calls),
         })),
@@ -180,7 +185,7 @@ async function demoFetch(url, options = {}) {
         for (const stage of stages) {
           const queue = stageQueue(stage);
           if (queue.current === applicant) {
-            state.queues[stage] = { ...queue, current: null, revision: queue.revision + 1 };
+            state.queues[stage] = { ...queue, current: null, undo: null, revision: queue.revision + 1 };
           }
         }
       } else delete state.cancelledApplicants[applicant];
@@ -256,17 +261,38 @@ async function demoFetch(url, options = {}) {
     if (route !== 'queue' || options.method !== 'POST') return error('操作有誤。');
     const { stage, action, applicant, revision } = payload ?? {};
     if (!stages.includes(stage)) return error('請選擇面試或試唱。');
-    if (!['advance', 'skip', 'return'].includes(action) || !Number.isInteger(revision)) {
+    if (!['advance', 'skip', 'return', 'rejoin', 'undo'].includes(action) || !Number.isInteger(revision)) {
       return error('請提供有效的叫號操作。');
     }
     const queue = stageQueue(stage);
     if (queue.revision !== revision) return error('叫號進度已更新，請確認目前號碼後再操作。', 409);
     const people = waitingPeople();
-    if (action === 'return') {
-      if (!people.some(({ id }) => id === applicant) || queue.skipped[applicant] !== null) {
+    if (action === 'undo') {
+      if (!queue.undo) return error('目前沒有可撤銷的叫號操作。', 409);
+      const { current, calls, completed, skipped } = queue.undo;
+      state.queues[stage] = {
+        current: people.some(person => person.id === current) ? current : null,
+        calls, completed, skipped, revision: queue.revision + 1, undo: null,
+      };
+      return save(queueStatus());
+    }
+    queue.undo = { action, current: queue.current, calls: queue.calls,
+      completed: [...queue.completed], skipped: { ...queue.skipped } };
+    if (action === 'return' || action === 'rejoin') {
+      if (applicant === queue.current || !people.some(({ id }) => id === applicant)) {
+        return error('這位應試者目前無法加入佇列。', 409);
+      }
+      if (action === 'rejoin') {
+        if (!queue.completed.includes(applicant) && !Object.hasOwn(queue.skipped, applicant)) {
+          return error('這位應試者已在候位佇列。', 409);
+        }
+        queue.completed = queue.completed.filter(id => id !== applicant);
+        delete queue.skipped[applicant];
+      } else if (queue.skipped[applicant] === null) {
+        queue.skipped[applicant] = queue.calls + 2;
+      } else {
         return error('這位應試者目前無須確認回場。', 409);
       }
-      queue.skipped[applicant] = queue.calls + 2;
     } else {
       const current = people.find(({ id }) => id === queue.current);
       const next = nextPerson(people, queue);
@@ -274,6 +300,7 @@ async function demoFetch(url, options = {}) {
         if (!current) return error('目前沒有可過號的應試者。', 409);
         queue.skipped[current.id] = null;
       } else if (current) queue.completed.push(current.id);
+      else if (!next) return error('目前沒有可叫號的應試者。', 409);
       queue.current = next?.id ?? null;
       if (next) {
         delete queue.skipped[next.id];

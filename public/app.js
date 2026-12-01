@@ -399,6 +399,8 @@ function queueControls(queues) {
   let busy = false;
   let polling = false;
   let operation = 0;
+  const actionNames = { advance: '下一位', skip: '過號', return: '確認回場', rejoin: '重新加入佇列' };
+  const rejoinSelection = {};
 
   async function change(stage, action, applicant) {
     const revision = queues[stage].revision;
@@ -407,7 +409,7 @@ function queueControls(queues) {
     render();
     try {
       queues = await api('queue', adminKey, { stage, action, applicant, revision });
-      status.textContent = '';
+      status.textContent = action === 'undo' ? '已撤銷叫號操作。' : '';
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -421,23 +423,45 @@ function queueControls(queues) {
     const waiting = queue.waiting;
     const advance = button('下一位', () => change(stage, 'advance'), 'primary');
     const skip = button('過號', () => change(stage, 'skip'));
+    const undo = button('撤銷上一步', () => {
+      if (confirm('要撤銷「' + actionNames[queue.undoAction] + '」嗎？')) change(stage, 'undo');
+    });
     advance.disabled = busy || (!queue.current && !queue.next);
     skip.disabled = busy || !queue.current;
+    undo.disabled = busy || !queue.undoAction;
     const skipped = queue.skipped.map(person => {
       const returned = button('確認回場', () => change(stage, 'return', person.id));
       returned.disabled = busy;
       return element('li', { className: 'row' }, element('span', {}, format(person)),
         person.remaining == null ? returned : element('span', { className: 'muted' },
-          person.remaining ? '還需等 ' + person.remaining + ' 位' : '等候叫號'));
+          queue.next?.id === person.id ? '下一位補叫' :
+            person.remaining ? '還需等 ' + person.remaining + ' 位' : '等候叫號'));
     });
+    const rejoinable = queue.rejoinable;
+    const choices = element('select', { required: true }, option('', '選擇應試者'),
+      rejoinable.map(person => option(person.id, format(person))));
+    choices.value = rejoinable.some(person => String(person.id) === rejoinSelection[stage]) ? rejoinSelection[stage] : '';
+    choices.disabled = busy;
+    const rejoin = submit('重新加入佇列');
+    rejoin.disabled = busy || !choices.value;
+    choices.onchange = () => {
+      rejoinSelection[stage] = choices.value;
+      rejoin.disabled = !choices.value;
+    };
+    const rejoinForm = element('form', { className: 'stack' }, label('已叫過或過號的應試者', choices), rejoin);
+    rejoinForm.onsubmit = event => {
+      event.preventDefault();
+      if (!busy && choices.value) change(stage, 'rejoin', Number(choices.value));
+    };
     return element('section', { className: 'queue-stage' }, element('h3', {}, title),
       element('p', { className: 'summary' }, '目前 ' + format(queue.current)),
-      element('div', { className: 'row' }, advance, skip),
+      element('div', { className: 'row' }, advance, skip, undo),
       element('h4', {}, '預計候位順序'),
       waiting.length ? element('ol', { className: 'queue-order' }, waiting.map(person => element('li', {}, format(person))))
         : element('p', { className: 'muted' }, '目前沒有候位人員。'),
       skipped.length ? element('h4', {}, '過號名單') : null,
-      skipped.length ? element('ul', { className: 'queue-skipped' }, skipped) : null);
+      skipped.length ? element('ul', { className: 'queue-skipped' }, skipped) : null,
+      rejoinable.length ? rejoinForm : null);
   }
 
   function render() {

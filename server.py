@@ -402,13 +402,15 @@ def stage_queue_states(db):
 
 def queue_next(people, current, progress):
     skipped, completed = progress['skipped'], set(progress['completed'])
-    ready = [(skipped[str(number)], person['number'], number) for number, person in people.items()
-             if number != current and skipped.get(str(number)) is not None
-             and skipped[str(number)] <= progress['calls']]
-    if ready:
-        return min(ready)[2]
-    return next((number for number in people
-                 if number != current and number not in completed and str(number) not in skipped), None)
+    returning = min(((skipped[str(number)], person['number'], number) for number, person in people.items()
+                     if number != current and skipped.get(str(number)) is not None), default=None)
+    if returning and returning[0] <= progress['calls']:
+        return returning[2]
+    waiting = next((number for number in people
+                    if number != current and number not in completed and str(number) not in skipped), None)
+    if waiting is not None:
+        return waiting
+    return returning[2] if returning else None
 
 
 def queue_preview(people, current, progress):
@@ -444,8 +446,13 @@ def queue_status(db, *, public=False):
                              'next': upcoming['number'] if upcoming else None,
                              'waiting': [person['number'] for person in waiting]}
         else:
+            completed = set(progress['completed'])
             queues[stage] = {
                 'current': current_person, 'next': upcoming, 'waiting': waiting, 'revision': progress['revision'],
+                'undoAction': progress['undo']['action'] if 'undo' in progress else None,
+                'rejoinable': [person for number, person in people.items()
+                               if number != current and (number in completed
+                                                         or str(number) in progress['skipped'])],
                 'skipped': [dict(person, remaining=None if progress['skipped'][str(number)] is None else
                                  max(0, progress['skipped'][str(number)] - progress['calls']))
                             for number, person in people.items() if str(number) in progress['skipped']],
@@ -924,6 +931,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('INSERT INTO cancelled_applicants VALUES (?) ON CONFLICT DO NOTHING', (number,))
                 for stage, (current, progress) in stage_queue_states(db).items():
                     if current == number:
+                        progress.pop('undo', None)
                         save_stage_queue(db, stage, None, progress)
             else:
                 db.execute('DELETE FROM cancelled_applicants WHERE applicant=?', (number,))
@@ -933,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
         stage, action = body.get('stage'), body.get('action')
         if stage not in QUEUE_STAGES:
             raise RequestError('請選擇面試或試唱。')
-        if action not in ('advance', 'skip', 'return') or type(body.get('revision')) is not int:
+        if action not in ('advance', 'skip', 'return', 'rejoin', 'undo') or type(body.get('revision')) is not int:
             raise RequestError('請提供有效的叫號操作。')
         with db:
             db.execute('BEGIN IMMEDIATE')
@@ -941,12 +949,34 @@ class Handler(BaseHTTPRequestHandler):
             current, progress = stage_queue_states(db)[stage]
             if progress['revision'] != body['revision']:
                 raise RequestError('叫號進度已更新，請確認目前號碼後再操作。', 409)
+            if action == 'undo':
+                previous = progress.pop('undo', None)
+                if previous is None:
+                    raise RequestError('目前沒有可撤銷的叫號操作。', 409)
+                current = previous['current'] if previous['current'] in people else None
+                progress.update(previous['progress'])
+                save_stage_queue(db, stage, current, progress)
+                return queue_status(db)
             skipped = progress['skipped']
-            if action == 'return':
+            progress['undo'] = {
+                'action': action, 'current': current,
+                'progress': {'calls': progress['calls'], 'completed': progress['completed'].copy(),
+                             'skipped': skipped.copy()},
+            }
+            if action in ('return', 'rejoin'):
                 number = body.get('applicant')
-                if type(number) is not int or number not in people or str(number) not in skipped or skipped[str(number)] is not None:
+                if type(number) is not int or number not in people or number == current:
+                    raise RequestError('這位應試者目前無法加入佇列。', 409)
+                if action == 'rejoin':
+                    if number in progress['completed']:
+                        progress['completed'].remove(number)
+                    elif str(number) not in skipped:
+                        raise RequestError('這位應試者已在候位佇列。', 409)
+                    skipped.pop(str(number), None)
+                elif str(number) in skipped and skipped[str(number)] is None:
+                    skipped[str(number)] = progress['calls'] + 2
+                else:
                     raise RequestError('這位應試者目前無須確認回場。', 409)
-                skipped[str(number)] = progress['calls'] + 2
             else:
                 upcoming = queue_next(people, current, progress)
                 if action == 'skip':
@@ -955,6 +985,8 @@ class Handler(BaseHTTPRequestHandler):
                     skipped[str(current)] = None
                 elif current in people:
                     progress['completed'].append(current)
+                elif upcoming is None:
+                    raise RequestError('目前沒有可叫號的應試者。', 409)
                 current = upcoming
                 if current is not None:
                     skipped.pop(str(current), None)
