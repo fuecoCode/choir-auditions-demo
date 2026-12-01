@@ -184,6 +184,29 @@ function judgeLabel(judge) {
   return judgeStages[judge.stage] + ' ' + number(judge.id) + ' 號考官 · ' + judge.name;
 }
 
+function judgeQueueStatus() {
+  const eventId = config.event.id;
+  const status = element('p', { className: 'summary', role: 'status' }, '載入目前叫號中…');
+  const format = current => current == null ? '尚未叫號' : number(current) + ' 號';
+  async function refresh() {
+    if (!status.isConnected) return;
+    let message;
+    try {
+      const { event, interview, audition } = await api('queue');
+      message = event.id === eventId
+        ? '面試目前叫號 ' + format(interview.current) + '　｜　試唱目前叫號 ' + format(audition.current)
+        : '場次已切換，請更新名單。';
+    } catch {
+      message = '暫時無法取得目前叫號。';
+    }
+    if (!status.isConnected) return;
+    if (status.textContent !== message) status.textContent = message;
+    setTimeout(refresh, 5000);
+  }
+  queueMicrotask(refresh);
+  return status;
+}
+
 function showRoster({ judge, applicants }) {
   const interview = judge.stage === 'interview';
   const pending = interview ? '待記錄' : '待評分';
@@ -211,7 +234,7 @@ function showRoster({ judge, applicants }) {
   }
   search.oninput = filter.onchange = update;
   update();
-  app.replaceChildren(heading('應試名單', judgeLabel(judge)),
+  app.replaceChildren(heading('應試名單', judgeLabel(judge)), judgeQueueStatus(),
     element('div', { className: 'row' }, element('strong', {}, done + ' ' + completed + ' / ' + applicants.length),
       button('更新名單', () => show(), 'right')),
     panel(element('h2', {}, '選擇應試者'), element('div', { className: 'range' }, search, filter), list));
@@ -345,7 +368,7 @@ function showJudgeForm(judge, person, formPanel) {
   const photo = photoSection(person, 'photos/' + person.id, judgeToken,
     { readOnly: judge.stage === 'interview' });
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
-    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)),
+    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(),
     element('div', { className: 'columns' },
       element('div', {}, judge.stage === 'audition' ? auditionInterviewNotes(person.id) : null,
         panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers))),
