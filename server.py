@@ -31,6 +31,7 @@ LOGIN_ATTEMPTS_TOTAL = 300
 APPLICANT_SESSION_SECONDS = 8 * 60 * 60
 RESULTS_SESSION_SECONDS = 8 * 60 * 60
 FIRST_EVENT = 'default'
+FIRST_EVENT_NAME = '預設場次'
 BASE_SCHEMA = 'choir_auditions'
 ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
           '/judge': ('judge.html', 'text/html'),
@@ -474,8 +475,16 @@ def initialize_event_catalog(db):
     db.execute('CREATE TABLE IF NOT EXISTS audition_events (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE)')
     db.execute('CREATE TABLE IF NOT EXISTS active_audition_event ('
                'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), event_id TEXT NOT NULL REFERENCES audition_events(id))')
-    db.execute('INSERT INTO audition_events VALUES (?, ?) ON CONFLICT(id) DO NOTHING',
-               (FIRST_EVENT, '原有場次'))
+    first = db.execute('SELECT name FROM audition_events WHERE id=?', (FIRST_EVENT,)).fetchone()
+    if not first or first['name'] == '原有場次':
+        names = {row['name'] for row in db.execute('SELECT name FROM audition_events')}
+        name = FIRST_EVENT_NAME
+        suffix = 2
+        while name in names:
+            name = f'{FIRST_EVENT_NAME} {suffix}'
+            suffix += 1
+        db.execute('INSERT INTO audition_events VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',
+                   (FIRST_EVENT, name))
     db.execute('INSERT INTO active_audition_event VALUES (1, ?) ON CONFLICT(singleton) DO NOTHING',
                (FIRST_EVENT,))
 

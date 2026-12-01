@@ -14,7 +14,15 @@ async function demoFetch(url, options = {}) {
   });
   const error = (message, status = 400) => reply({ error: message }, status);
   const catalog = JSON.parse(localStorage.getItem(demoEventsKey)) ??
-    { events: [{ id: 'default', name: '原有場次' }], activeEvent: 'default' };
+    { events: [{ id: 'default', name: '預設場次' }], activeEvent: 'default' };
+  const firstEvent = catalog.events.find(event => event.id === 'default');
+  if (firstEvent?.name === '原有場次') {
+    let name = '預設場次';
+    let suffix = 2;
+    while (catalog.events.some(event => event.name === name)) name = '預設場次 ' + suffix++;
+    firstEvent.name = name;
+    localStorage.setItem(demoEventsKey, JSON.stringify(catalog));
+  }
   if (route === 'events') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (options.method !== 'POST') return reply(catalog);
