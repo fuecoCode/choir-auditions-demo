@@ -119,17 +119,11 @@ function questionnaireLink(id, name) {
   return element('a', { href: '#questionnaire/' + id }, name);
 }
 
-function questionnaireAnswers(answers) {
-  return element('dl', {}, answers.flatMap(([question, answer]) =>
-    [element('dt', {}, question), element('dd', {}, answer || '—')]));
-}
-
 function showStaffQuestionnaire(person) {
   const title = element('h1', { tabIndex: -1 }, '報名編號 ' + number(person.id) + ' · ' + person.name);
   const photo = photoSection(person, 'staff-questionnaire/' + person.id + '/photo', adminKey, { readOnly: true });
   app.replaceChildren(element('a', { href: '#', className: 'action-link' }, '返回招生管理'), title,
-    panel(photo), panel(element('h2', {}, '問卷回答'), person.answers.length ? questionnaireAnswers(person.answers)
-      : element('p', {}, '這位應試者沒有問卷回答。')));
+    panel(photo), panel(element('h2', {}, '問卷回答'), renderQuestionnaire(person.answers)));
   title.focus();
 }
 
@@ -341,20 +335,13 @@ function auditionInterviewNotes(applicant) {
 }
 
 function showJudgeForm(judge, person, formPanel) {
-  const highlights = element('dl');
-  for (const [question, answer] of person.answers) {
-    if (/自選曲|合唱(?:團相關)?經驗|團練時間|自我認知的聲部|視譜能力/.test(question) && answer) {
-      highlights.append(element('dt', {}, question), element('dd', {}, answer));
-    }
-  }
-  const details = element('details', {}, element('summary', {}, '查看完整問卷'), questionnaireAnswers(person.answers));
   const photo = photoSection(person, 'photos/' + person.id, judgeToken,
     { readOnly: judge.stage === 'interview' });
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
     heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)),
     element('div', { className: 'columns' },
       element('div', {}, judge.stage === 'audition' ? auditionInterviewNotes(person.id) : null,
-        panel(element('h2', {}, '應試資料'), photo, highlights, details)),
+        panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers))),
       formPanel));
 }
 
@@ -668,8 +655,40 @@ function applicantRosterPanel(applicants) {
       [checkbox, ...rows[index], person.removalReasons.join('、') || '可移除'])));
 }
 
+function questionnaireSettings(fields) {
+  const summary = element('summary', {}, '問卷欄位顯示設定');
+  if (!fields.length) {
+    return panel(element('details', {}, summary, element('p', {}, '匯入問卷後即可選擇要顯示的欄位。')));
+  }
+  const selections = [];
+  const changed = () => selections.filter(({ field, control }) => field.visible !== control.checked);
+  const save = submit('儲存顯示設定');
+  save.disabled = true;
+  const groups = questionnaireSections(fields, field => field.label).filter(([, entries]) => entries.length)
+    .map(([title, entries]) => element('fieldset', { className: 'questionnaire-settings' },
+      element('legend', {}, title), entries.map(field => {
+        const control = element('input', { type: 'checkbox', checked: field.visible });
+        selections.push({ field, control });
+        control.onchange = () => { save.disabled = !changed().length; };
+        return element('label', { className: 'confirmation' }, control, field.label);
+      })));
+  const form = formWith(async () => {
+    const visibility = Object.fromEntries(changed().map(({ field, control }) => [field.key, control.checked]));
+    for (const { control } of selections) control.disabled = true;
+    try {
+      await api('questionnaire-fields', adminKey, { visibility });
+      await show();
+      notify('問卷欄位顯示設定已儲存');
+    } finally {
+      for (const { control } of selections) control.disabled = false;
+    }
+  }, element('p', { className: 'muted' }, '勾選會顯示在問卷上的欄位。設定套用至工作人員、考官與面試者的問卷頁面。'),
+  groups, save);
+  return panel(element('details', {}, summary, form));
+}
+
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
-  resultsUnlocked, admissions }) {
+  resultsUnlocked, admissions, questionnaireFields }) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
@@ -766,7 +785,8 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       : [resultsUnlockPanel()])],
     ['interview', '面談紀錄', interviewNotesPanel(interviewJudges, applicants, interviewNotes)],
     ['queue', '現場叫號', queueControls(applicants, queues)],
-    ['roster', '應試名單', config.staticDemo ? null : panel(importer), applicantRosterPanel(applicants)],
+    ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
+      applicantRosterPanel(applicants)],
     ['judges', '考官管理', judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       config.staticDemo ? null : panel(devices)],
   ]);

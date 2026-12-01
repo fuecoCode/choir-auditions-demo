@@ -64,6 +64,9 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 details summary { cursor: pointer; font-weight: 700; padding: .55rem 0; min-height: 2.75rem; overflow-wrap: anywhere; }
 dl { margin-bottom: 0; }
 dt { color: var(--muted); font-size: .9rem; margin-top: .75rem; overflow-wrap: anywhere; }
+.questionnaire details { border-bottom: 1px solid var(--line); }
+.questionnaire dt, .questionnaire-settings label { white-space: pre-line; }
+.questionnaire-settings { display: grid; gap: .6rem; min-width: 0; }
 dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-swipe-hint { display: none; }

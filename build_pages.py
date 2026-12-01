@@ -35,7 +35,7 @@ adapter = (root / 'pages/demo-api.js').read_text(encoding='utf-8')
     'window.choirDemo = ' + json.dumps(seed, ensure_ascii=False) + ';\n' + adapter, encoding='utf-8')
 
 for filename in ('index.html', 'staff.html', 'judge.html', 'queue.html', 'applicant.html', 'applicant-questionnaire.html',
-                 'app.js', 'queue.js', 'applicant.js', 'photo.js', 'style.css'):
+                 'app.js', 'queue.js', 'applicant.js', 'questionnaire.js', 'photo.js', 'style.css'):
     content = (public / filename).read_text(encoding='utf-8')
     if filename.endswith('.html'):
         for path, target in {'/': 'index.html', '/staff': 'staff.html', '/judge': 'judge.html', '/queue': 'queue.html',
@@ -69,7 +69,7 @@ for filename in ('index.html', 'staff.html', 'judge.html', 'queue.html', 'applic
     destination.write_text(content, encoding='utf-8')
 
 assets = {name: sha256((docs / name).read_bytes()).hexdigest()[:12]
-          for name in ('demo-api.js', 'app.js', 'queue.js', 'applicant.js', 'photo.js', 'style.css')}
+          for name in ('demo-api.js', 'app.js', 'queue.js', 'applicant.js', 'questionnaire.js', 'photo.js', 'style.css')}
 for page in ('index.html', 'staff.html', 'judge.html', 'queue.html', 'applicant.html', 'applicant/questionnaire/index.html'):
     path = docs / page
     html = path.read_text(encoding='utf-8')

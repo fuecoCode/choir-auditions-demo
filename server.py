@@ -37,12 +37,52 @@ ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'
           '/applicant': ('applicant.html', 'text/html'), '/applicant/': ('applicant.html', 'text/html'),
           '/applicant/questionnaire/': ('applicant-questionnaire.html', 'text/html'),
           '/applicant.js': ('applicant.js', 'text/javascript'),
+          '/questionnaire.js': ('questionnaire.js', 'text/javascript'),
           '/photo.js': ('photo.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
 
 
 def normalize(label):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', label)).strip(':').lower()
+
+
+NAME_FIELD = '請問怎麼稱呼？（本名或暱稱皆可）'
+NAME_KEYS = {'稱呼(姓名/暱稱)', '稱呼', '姓名', '姓名(稱謂)', '姓名/暱稱', '暱稱', normalize(NAME_FIELD)}
+PHOTO_FIELD_PREFIX = '可辨識的個人臉照'
+
+
+def default_field_visibility(key):
+    return key != '時間戳記' and not key.startswith(PHOTO_FIELD_PREFIX)
+
+
+def questionnaire_entries(record):
+    answers = json.loads(record['answers'])
+    if not any(normalize(label) in NAME_KEYS for label, _ in answers):
+        answers.insert(0, [NAME_FIELD, record['name']])
+    return answers
+
+
+def questionnaire_visibility(db):
+    return {row['field']: bool(row['visible']) for row in db.execute('SELECT * FROM questionnaire_visibility')}
+
+
+def questionnaire_fields(db, visibility):
+    fields = {}
+    for record in db.execute('SELECT name, answers FROM applicants ORDER BY id'):
+        for label, _ in questionnaire_entries(record):
+            key = normalize(label)
+            fields.setdefault(key, {'key': key, 'label': label,
+                                    'visible': visibility.get(key, default_field_visibility(key))})
+    return list(fields.values())
+
+
+def visible_questionnaire(record, visibility, allowed=None):
+    answers = []
+    for label, value in questionnaire_entries(record):
+        key = normalize(label)
+        if visibility.get(key, default_field_visibility(key)) and (allowed is None or key in allowed):
+            answers.append([label, value])
+    return {'id': record['id'], 'name': record['name'], 'answers': answers}
 
 
 def normalize_phone(value):
@@ -66,10 +106,8 @@ def parse_roster(source, existing=(), removed=()):
     if not headers or any(not key for key in keys) or len(set(keys)) != len(keys):
         raise ValueError('CSV 標題有空白欄位或重複名稱。')
     id_keys = {'受試編號', '編號', '報名編號'}
-    name_keys = {'稱呼(姓名/暱稱)', '稱呼', '姓名', '姓名(稱謂)', '姓名/暱稱', '暱稱',
-                 '請問怎麼稱呼?(本名或暱稱皆可)'}
     number = next((i for i, key in enumerate(keys) if key in id_keys), None)
-    name = next((i for i, key in enumerate(keys) if key in name_keys), None)
+    name = next((i for i, key in enumerate(keys) if key in NAME_KEYS), None)
     if name is None:
         raise ValueError('CSV 缺少姓名或稱呼欄位。')
     response_numbers = {}
@@ -118,7 +156,7 @@ def parse_roster(source, existing=(), removed=()):
         if applicant_id in applicants:
             raise ValueError(f'受試編號 {applicant_id} 重複。')
         answers = [[header, value.strip()] for i, (header, value) in enumerate(zip(headers, row))
-                   if i not in (number, name)]
+                   if i != number]
         applicants[applicant_id] = (applicant_id, display_name, json.dumps(answers, ensure_ascii=False))
     if not applicants:
         raise ValueError('CSV 沒有可匯入的資料。')
@@ -296,6 +334,9 @@ def initialize(db):
     );
     CREATE TABLE IF NOT EXISTS interview_settings(
         id INTEGER PRIMARY KEY CHECK(id = 1), judges INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS questionnaire_visibility(
+        field TEXT PRIMARY KEY, visible INTEGER NOT NULL CHECK(visible IN (0, 1))
     );
     CREATE TABLE IF NOT EXISTS golden_choices(
         judge INTEGER PRIMARY KEY, applicant INTEGER NOT NULL,
@@ -481,7 +522,9 @@ class Handler(BaseHTTPRequestHandler):
                         queue_number = checkin['number'] if checkin else None
                         if self.path == '/api/applicant-session':
                             return {'id': record['id'], 'queueNumber': queue_number}
-                        return {**self.applicant_answers(record), 'queueNumber': queue_number}
+                        return {**visible_questionnaire(record, questionnaire_visibility(db),
+                                                        self.server.applicant_fields),
+                                'queueNumber': queue_number}
             raise RequestError('請重新登入面試者專區。', 401)
         if route == ('POST', '/api/applicant-logout'):
             with self.server.applicant_session_lock:
@@ -520,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
         if questionnaire or self.path in ('/api/results', '/api/results-unlock', '/api/import', '/api/release', '/api/queue',
-                         '/api/judge-slots', '/api/roster-remove'):
+                         '/api/judge-slots', '/api/roster-remove', '/api/questionnaire-fields'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             if questionnaire and self.command == 'GET':
@@ -530,7 +573,9 @@ class Handler(BaseHTTPRequestHandler):
                                     (int(questionnaire[1]),)).fetchone()
                 if not person:
                     raise RequestError('找不到這位應試者。', 404)
-                return {**dict(person), 'answers': json.loads(person['answers'])}
+                return visible_questionnaire(person, questionnaire_visibility(db))
+            if route == ('POST', '/api/questionnaire-fields'):
+                return self.update_questionnaire_fields(db, body.get('visibility'))
             if route == ('POST', '/api/import'):
                 self.verify_results_password(body.get('password'))
                 csv_text = body.get('csv')
@@ -605,8 +650,9 @@ class Handler(BaseHTTPRequestHandler):
                 reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
                            for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
                 golden = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
+            visibility = questionnaire_visibility(db)
             for applicant in roster:
-                applicant['answers'] = json.loads(applicant['answers'])
+                applicant.update(visible_questionnaire(applicant, visibility))
                 applicant['review'] = reviews.get(applicant['id'])
             return {'judge': {**judge_slot(judge), 'goldenApplicant': golden['applicant'] if golden else None},
                     'applicants': roster}
@@ -705,12 +751,19 @@ class Handler(BaseHTTPRequestHandler):
             sessions[token] = (record['id'], record['name'], phone, now + APPLICANT_SESSION_SECONDS)
         return {'id': record['id'], 'token': token}
 
-    def applicant_answers(self, record):
-        original = json.loads(record['answers'])
-        answers = [[label, value] for label, value in original
-                   if label in self.server.applicant_fields]
-        photo_link = next((value for label, value in original if label.startswith('可辨識的個人臉照')), '')
-        return {'id': record['id'], 'name': record['name'], 'answers': answers, 'photoLink': photo_link}
+    def update_questionnaire_fields(self, db, changes):
+        if not isinstance(changes, dict) or any(type(visible) is not bool for visible in changes.values()):
+            raise RequestError('問卷欄位顯示設定格式有誤。')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            visibility = questionnaire_visibility(db)
+            fields = questionnaire_fields(db, visibility)
+            if not changes.keys() <= {field['key'] for field in fields}:
+                raise RequestError('匯入欄位已更新，請重新整理後再編輯。', 409)
+            for key, visible in changes.items():
+                db.execute('INSERT INTO questionnaire_visibility VALUES (?, ?) '
+                           'ON CONFLICT(field) DO UPDATE SET visible=excluded.visible', (key, int(visible)))
+        return {'ok': True}
 
     def photo(self, db, applicant, token, body, submitted=False):
         if self.command == 'GET':
@@ -870,6 +923,7 @@ class Handler(BaseHTTPRequestHandler):
         judges = [judge_slot(row) for row in db.execute(
             "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
+                  'questionnaireFields': questionnaire_fields(db, questionnaire_visibility(db)),
                   'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked,
                   'interviewNotes': [dict(row) for row in db.execute(
                       'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
@@ -934,7 +988,7 @@ def main():
         parser.error('Render 部署須設定 CHOIR_ADMIN_KEY、CHOIR_JUDGE_PASSWORD 與 CHOIR_RESULTS_PASSWORD。')
     if results_password and results_password in (admin_password, judge_password, 'demo' if args.demo else None):
         parser.error('評分總表密碼須與管理密碼及考官密碼不同。')
-    applicant_fields = []
+    applicant_fields = None
     if args.applicant_fields:
         try:
             applicant_fields = json.loads(args.applicant_fields.read_text(encoding='utf-8'))
@@ -944,13 +998,6 @@ def main():
             not isinstance(field, str) or not field.strip() for field in applicant_fields
         ):
             parser.error('問卷欄位設定須為非空白標題的 JSON 字串陣列。')
-    else:
-        first_demo = parse_roster((ROOT / 'demo.csv').read_text(encoding='utf-8'))[0]
-        applicant_fields = [
-            label for label, _ in json.loads(first_demo[2])
-            if args.demo or not label.startswith(('時間戳記', '電子郵件地址', '聯絡電話', '居住地區',
-                                                   '可辨識的個人臉照', '在報名前', '本團成員包含'))
-        ]
     if database_url:
         try:
             import psycopg
@@ -994,7 +1041,7 @@ def main():
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.connect_db, server.score_max = connect_db, args.score_max
         server.demo = args.demo
-        server.applicant_fields = frozenset(applicant_fields)
+        server.applicant_fields = None if applicant_fields is None else frozenset(map(normalize, applicant_fields))
         server.applicant_limit = LoginAttemptLimit()
         server.applicant_sessions = {}
         server.applicant_session_lock = threading.Lock()

@@ -129,15 +129,9 @@ async function initQuestionnaire() {
     const photo = document.querySelector('#applicant-photo');
     photo.replaceChildren(photoSection(applicant, 'applicant-photo', token));
     const answers = document.querySelector('#applicant-answers');
-    for (const [question, answer] of applicant.answers) {
-      const title = document.createElement('dt');
-      title.textContent = question;
-      const value = document.createElement('dd');
-      value.textContent = answer || '—';
-      answers.append(title, value);
-    }
+    answers.replaceChildren(renderQuestionnaire(applicant.answers));
     document.querySelector('#applicant-details').hidden = false;
-    status.textContent = applicant.answers.length ? '' : '目前沒有可查閱的問卷欄位。';
+    status.textContent = '';
     document.querySelector('#applicant-close').onclick = async () => {
       forgetSession();
       document.querySelector('#applicant-details').hidden = true;

@@ -15,6 +15,21 @@ async function demoFetch(url, options = {}) {
     localStorage.setItem(demoKey, JSON.stringify(state));
     return reply(data);
   }
+  const fieldKey = label => label.normalize('NFKC').replace(/\s+/g, '').replace(/^:+|:+$/g, '').toLowerCase();
+  const visibility = state.questionnaireVisibility ?? {};
+  const fieldVisible = key => Object.hasOwn(visibility, key) ? visibility[key]
+    : key !== '時間戳記' && !key.startsWith('可辨識的個人臉照');
+  const visibleAnswers = person => person.answers.filter(([label]) => fieldVisible(fieldKey(label)));
+  const questionnaireFields = () => {
+    const fields = new Map();
+    for (const { answers } of seed.applicants) {
+      for (const [label] of answers) {
+        const key = fieldKey(label);
+        if (!fields.has(key)) fields.set(key, { key, label, visible: fieldVisible(key) });
+      }
+    }
+    return [...fields.values()];
+  };
   async function photoResponse(jpeg) {
     if (!jpeg) return error('尚未上傳照片。', 404);
     const bytes = Uint8Array.from(atob(jpeg), c => c.charCodeAt(0));
@@ -104,16 +119,29 @@ async function demoFetch(url, options = {}) {
       return save({ queueNumber: assigned });
     }
     if (route === 'applicant-session') return reply({ id: person.id, queueNumber: queueNumber(person.id) });
-    return reply({ id: person.id, name: person.name, answers: person.answers, queueNumber: queueNumber(person.id) });
+    return reply({ id: person.id, name: person.name, answers: visibleAnswers(person), queueNumber: queueNumber(person.id) });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
-  if (questionnaire || route === 'results' || route === 'results-unlock' || route === 'queue' || route === 'judge-slots') {
+  if (questionnaire || ['results', 'results-unlock', 'queue', 'judge-slots', 'questionnaire-fields'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (questionnaire) {
       if (options.method === 'POST') return error('操作有誤。');
       if (questionnaire[2]) return photoResponse(state.photos[questionnaire[1]] ?? state.submittedPhotos?.[questionnaire[1]]);
       const person = seed.applicants.find(applicant => applicant.id === Number(questionnaire[1]));
-      return person ? reply(person) : error('找不到這位應試者。', 404);
+      return person ? reply({ ...person, answers: visibleAnswers(person) }) : error('找不到這位應試者。', 404);
+    }
+    if (route === 'questionnaire-fields' && options.method === 'POST') {
+      const changes = payload?.visibility;
+      if (!changes || typeof changes !== 'object' || Array.isArray(changes) ||
+          Object.values(changes).some(visible => typeof visible !== 'boolean')) {
+        return error('問卷欄位顯示設定格式有誤。');
+      }
+      const keys = new Set(questionnaireFields().map(field => field.key));
+      if (Object.keys(changes).some(key => !keys.has(key))) {
+        return error('匯入欄位已更新，請重新整理後再編輯。', 409);
+      }
+      state.questionnaireVisibility = { ...state.questionnaireVisibility, ...changes };
+      return save({ ok: true });
     }
     if (route === 'results-unlock') {
       if (payload?.finished !== true) return error('請先確認本場測試已結束。');
@@ -144,6 +172,7 @@ async function demoFetch(url, options = {}) {
       const applicants = resultsUnlocked ? seed.applicants.map(summarize)
         : seed.applicants.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id) }));
       return reply({ judges, applicants, queues: state.queues, judgeCount, interviewCount, interviewNotes, resultsUnlocked,
+        questionnaireFields: questionnaireFields(),
         ...(resultsUnlocked ? { admissions } : {}) });
     }
     if (route === 'judge-slots') {
@@ -189,7 +218,8 @@ async function demoFetch(url, options = {}) {
     applicants: seed.applicants.map(person => {
       const key = person.id + ':' + judge.id;
       const note = state.interviewNotes?.[key]?.note;
-      return { ...person, queueNumber: queueNumber(person.id), review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
+      return { ...person, answers: visibleAnswers(person), queueNumber: queueNumber(person.id),
+        review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
     }),
   });
   if (['review', 'interview-note'].includes(route)) {
