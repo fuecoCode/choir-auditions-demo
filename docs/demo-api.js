@@ -85,6 +85,13 @@ async function demoFetch(url, options = {}) {
   const checkins = state.checkins ?? seed.state.checkins;
   const queueNumber = id => checkins[id] ?? null;
   const cancelled = id => state.cancelledApplicants?.[id] === true;
+  const checkIn = id => {
+    const existing = queueNumber(id);
+    if (existing != null) return reply({ queueNumber: existing });
+    const assigned = Math.max(0, ...Object.values(checkins)) + 1;
+    state.checkins = { ...checkins, [id]: assigned };
+    return save({ queueNumber: assigned });
+  };
   const supplements = state.questionnaireSupplements ?? {};
   const stages = ['interview', 'audition'];
   const queuePreviewLimit = 5;
@@ -220,10 +227,7 @@ async function demoFetch(url, options = {}) {
     }
     if (route === 'applicant-check-in' && options.method === 'POST') {
       if (cancelled(person.id)) return reply({ cancelled: true, queueNumber: queueNumber(person.id) });
-      if (queueNumber(person.id) != null) return reply({ queueNumber: queueNumber(person.id) });
-      const assigned = Math.max(0, ...Object.values(checkins)) + 1;
-      state.checkins = { ...checkins, [person.id]: assigned };
-      return save({ queueNumber: assigned });
+      return checkIn(person.id);
     }
     const status = { id: person.id, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id) };
     if (route === 'applicant-session') return reply({ ...status, event });
@@ -231,10 +235,19 @@ async function demoFetch(url, options = {}) {
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
   if (questionnaire || ['results', 'results-status', 'results-unlock', 'results-lock', 'queue', 'judge-slots', 'questionnaire-fields',
-    'queue-control', 'applicant-status'].includes(route)) {
+    'queue-control', 'applicant-status', 'staff-check-in'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (!eventMatches) return staleEvent();
     if (route === 'queue-control' && options.method !== 'POST') return reply(queueStatus());
+    if (route === 'staff-check-in' && options.method === 'POST') {
+      const applicant = payload?.applicant;
+      if (!Number.isInteger(applicant) || applicant < 1 || applicant > 999_999_999) {
+        return error('請提供有效的應試者。');
+      }
+      if (!applicantsForEvent.some(({ id }) => id === applicant)) return error('名單中找不到這位應試者。', 404);
+      if (cancelled(applicant)) return error('這位應試者已取消面試，請先恢復面試。', 409);
+      return checkIn(applicant);
+    }
     if (route === 'applicant-status' && options.method === 'POST') {
       const { applicant, cancelled: isCancelled } = payload ?? {};
       if (!Number.isInteger(applicant) || typeof isCancelled !== 'boolean') return error('請提供有效的應試者及狀態。');

@@ -741,8 +741,25 @@ function applicantRosterPanel(applicants) {
       }
     });
     change.setAttribute('aria-label', person.name + ' · ' + action);
+    let checkIn = null;
+    if (person.queueNumber == null && !person.cancelled) {
+      checkIn = button('協助報到', async () => {
+        if (!confirm('確定要為「' + person.name + '」報到？')) return;
+        checkIn.disabled = true;
+        try {
+          const { queueNumber } = await api('staff-check-in', adminKey, { applicant: person.id });
+          await show();
+          notify(person.name + '已報到，叫號號碼為 ' + number(queueNumber) + ' 號。');
+        } catch (error) {
+          notify(error.message);
+          checkIn.disabled = false;
+        }
+      });
+      checkIn.setAttribute('aria-label', person.name + ' · 協助報到');
+    }
     return [number(person.id), questionnaireLink(person.id, person.name),
-      person.queueNumber == null ? '尚未報到' : '已報到', person.queueNumber == null ? '—' : number(person.queueNumber),
+      element('div', { className: 'row' }, person.queueNumber == null ? '尚未報到' : '已報到', checkIn),
+      person.queueNumber == null ? '—' : number(person.queueNumber),
       element('div', { className: 'row' }, person.cancelled ? '已取消面試' : '可面試', change)];
   });
   return panel(title, dataTable(headers, rows));

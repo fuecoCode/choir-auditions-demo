@@ -708,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
                         if self.path == '/api/applicant-photo':
                             return self.photo(db, number, token, body, submitted=True)
                         if route == ('POST', '/api/applicant-check-in'):
-                            return self.check_in(db, session)
+                            return self.check_in(db, number, session)
                         if route == ('POST', '/api/applicant-supplement'):
                             return self.save_questionnaire_supplement(db, session, body)
                         checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?',
@@ -762,7 +762,7 @@ class Handler(BaseHTTPRequestHandler):
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
         if questionnaire or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields',
-                         '/api/applicant-status', '/api/queue-control'):
+                         '/api/applicant-status', '/api/staff-check-in', '/api/queue-control'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             self.check_event_header()
@@ -819,6 +819,14 @@ class Handler(BaseHTTPRequestHandler):
                 return queue_status(db)
             if route == ('POST', '/api/applicant-status'):
                 return self.update_applicant_status(db, body)
+            if route == ('POST', '/api/staff-check-in'):
+                number = body.get('applicant')
+                if type(number) is not int or not 1 <= number <= 999_999_999:
+                    raise RequestError('請提供有效的應試者。')
+                result = self.check_in(db, number)
+                if result.get('cancelled'):
+                    raise RequestError('這位應試者已取消面試，請先恢復面試。', 409)
+                return result
             if route == ('POST', '/api/judge-slots'):
                 return self.update_judge_slots(db, body.get('count'), body.get('stage', 'audition'))
             raise RequestError('操作有誤。', 400)
@@ -1050,14 +1058,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('應試者不存在或考官裝置已變更，請更新名單。', 404)
         return {'ok': True}
 
-    def check_in(self, db, session):
-        number, name, phone, expires, _ = session
+    def check_in(self, db, number, session=None):
         with db:
             db.execute('BEGIN IMMEDIATE')
             record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (number,)).fetchone()
-            if (expires <= time.monotonic() or not record or record['name'] != name
-                    or applicant_phone(record['answers']) != phone):
-                raise RequestError('請重新登入面試者專區。', 401)
+            if session is not None:
+                _, name, phone, expires, _ = session
+                if (expires <= time.monotonic() or not record or record['name'] != name
+                        or applicant_phone(record['answers']) != phone):
+                    raise RequestError('請重新登入面試者專區。', 401)
+            elif not record:
+                raise RequestError('名單中找不到這位應試者。', 404)
             checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
             if self.applicant_cancelled(db, number):
                 return {'cancelled': True, 'queueNumber': checkin['number'] if checkin else None}
