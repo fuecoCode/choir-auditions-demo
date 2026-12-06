@@ -640,6 +640,8 @@ class Handler(BaseHTTPRequestHandler):
                 token = self.headers.get('Authorization', '').removeprefix('Bearer ')
                 if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                     raise RequestError('管理密碼有誤。', 401)
+                if self.command == 'POST':
+                    self.verify_operations_password(body.get('password'))
                 result = self.server.events.manage(self.command, body)
             else:
                 with self.server.events.active() as (db, self.event):
@@ -778,7 +780,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == ('POST', '/api/questionnaire-fields'):
                 return self.update_questionnaire_fields(db, body.get('visibility'))
             if route == ('POST', '/api/import'):
-                self.verify_results_password(body.get('password'))
+                self.verify_operations_password(body.get('password'))
                 csv_text = body.get('csv')
                 if not isinstance(csv_text, str):
                     raise RequestError('請上傳 CSV 檔案。')
@@ -1158,18 +1160,18 @@ class Handler(BaseHTTPRequestHandler):
             save_stage_queue(db, stage, current, progress)
             return queue_status(db)
 
-    def verify_results_password(self, password):
+    def verify_operations_password(self, password):
         if not self.server.results_limit.allow(self.client_address[0]):
             raise RequestError('密碼驗證次數過多，請稍後再試。', 429)
         if not isinstance(password, str) or not hmac.compare_digest(
             password.encode(), self.server.results_password.encode()
         ):
-            raise RequestError('評分總表密碼有誤。', 403)
+            raise RequestError('招生操作密碼有誤。', 403)
 
     def unlock_results(self, body):
         if body.get('finished') is not True:
             raise RequestError('請先確認本場測試已結束。')
-        self.verify_results_password(body.get('password'))
+        self.verify_operations_password(body.get('password'))
         with self.server.results_lock:
             self.server.unlocked_results.add(self.event['id'])
         return {'resultsUnlocked': True}
@@ -1262,7 +1264,7 @@ def main():
                                (admin_password, judge_password, results_password)):
         parser.error('Render 部署須設定 CHOIR_ADMIN_KEY、CHOIR_JUDGE_PASSWORD 與 CHOIR_RESULTS_PASSWORD。')
     if results_password and results_password in (admin_password, judge_password, 'demo' if args.demo else None):
-        parser.error('評分總表密碼須與管理密碼及考官密碼不同。')
+        parser.error('招生操作密碼須與管理密碼及考官密碼不同。')
     applicant_fields = None
     if args.applicant_fields:
         try:
@@ -1337,7 +1339,7 @@ def main():
         if not judge_password:
             print(f'面試官密碼：{server.judge_password}', flush=True)
         if not results_password:
-            print(f'評分總表密碼：{server.results_password}', flush=True)
+            print(f'招生操作密碼：{server.results_password}', flush=True)
         server.serve_forever()
 
 

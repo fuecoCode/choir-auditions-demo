@@ -12,6 +12,8 @@ async function demoFetch(url, options = {}) {
     status, headers: { 'Content-Type': 'application/json' },
   });
   const error = (message, status = 400) => reply({ error: message }, status);
+  const operationsPasswordError = () => payload?.password === 'demo-results'
+    ? null : error('招生操作密碼有誤。', 403);
   const catalog = JSON.parse(localStorage.getItem(demoEventsKey)) ??
     { events: [{ id: 'default', name: '預設場次' }], activeEvent: 'default' };
   const firstEvent = catalog.events.find(event => event.id === 'default');
@@ -25,6 +27,8 @@ async function demoFetch(url, options = {}) {
   if (route === 'events') {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (options.method !== 'POST') return reply(catalog);
+    const passwordError = operationsPasswordError();
+    if (passwordError) return passwordError;
     if (payload?.action === 'create') {
       const name = typeof payload.name === 'string' ? payload.name.trim() : '';
       if (!name || name.length > 80 || /[\u0000-\u001f]/.test(payload.name)) return error('場次名稱須為 1 至 80 字。');
@@ -285,7 +289,8 @@ async function demoFetch(url, options = {}) {
     }
     if (route === 'results-unlock' && options.method === 'POST') {
       if (payload?.finished !== true) return error('請先確認本場測試已結束。');
-      if (payload.password !== 'demo-results') return error('評分總表密碼有誤。', 403);
+      const passwordError = operationsPasswordError();
+      if (passwordError) return passwordError;
       state.resultsUnlocked = true;
       return save({ resultsUnlocked: true });
     }

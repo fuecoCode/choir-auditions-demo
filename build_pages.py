@@ -50,7 +50,7 @@ for filename in ('index.html', 'staff.html', 'judge.html', 'queue.html', 'applic
         if filename == 'judge.html':
             demo_note += ' · 考官密碼 demo'
         if filename == 'staff.html':
-            demo_note += ' · 工作人員密碼 demo · 評分總表密碼 demo-results · 操作記錄儲存在此瀏覽器'
+            demo_note += ' · 工作人員密碼 demo · 招生操作密碼 demo-results · 操作記錄儲存在此瀏覽器'
         content = content.replace('</header>', f'</header>\n  <div class="bar muted">{demo_note}</div>')
     if filename == 'applicant.html':
         example = applicants[0]

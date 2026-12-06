@@ -612,7 +612,7 @@ function resultsUnlockPanel(title, description) {
       await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
       await show();
     }, element('label', { className: 'confirmation' }, finished, '我確認本場測試已結束'),
-    label('評分總表密碼', password), submit('解鎖' + title)));
+    label('招生操作密碼', password), submit('解鎖' + title)));
 }
 
 function drawScoreChart(container, scores, maxScore, judgeCount) {
@@ -800,20 +800,26 @@ function questionnaireSettings(fields) {
 function eventManagement({ events, activeEvent }) {
   const select = element('select', {}, events.map(event => option(event.id, event.name)));
   select.value = activeEvent;
+  const switchPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
   const activate = formWith(async () => {
     const selected = events.find(event => event.id === select.value);
     if (!selected || selected.id === activeEvent) return;
     if (!confirm('要切換到「' + selected.name + '」嗎？報到、叫號與考官頁會切換到該場。')) return;
-    await api('events', adminKey, { action: 'activate', event: selected.id, previous: activeEvent });
+    await api('events', adminKey, {
+      action: 'activate', event: selected.id, previous: activeEvent, password: switchPassword.value,
+    });
     await show();
     notify('已切換至「' + selected.name + '」');
-  }, label('使用中的場次', select), submit('切換場次'));
+  }, label('使用中的場次', select), label('招生操作密碼', switchPassword), submit('切換場次'));
   const name = element('input', { required: true, maxLength: 80, autocomplete: 'off' });
+  const createPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
   const create = formWith(async () => {
-    const { event } = await api('events', adminKey, { action: 'create', name: name.value.trim() });
+    const { event } = await api('events', adminKey, {
+      action: 'create', name: name.value.trim(), password: createPassword.value,
+    });
     await show();
     notify('已新增「' + event.name + '」');
-  }, label('場次名稱', name), submit('新增場次'));
+  }, label('場次名稱', name), label('招生操作密碼', createPassword), submit('新增場次'));
   return [panel(element('h2', {}, '切換場次'), activate),
     panel(element('h2', {}, '新增場次'), element('p', { className: 'muted' },
       config.staticDemo ? '新增場次會建立空白名單。' : '新增後，請切換到該場次，再匯入該場的應試名單。'), create)];
@@ -890,7 +896,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       }, eventId);
       await show();
       notify('已匯入 ' + count + ' 位應試者');
-    }, label('CSV 檔案', file), label('評分總表密碼', importPassword), submit('匯入名單')));
+    }, label('CSV 檔案', file), label('招生操作密碼', importPassword), submit('匯入名單')));
 
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const interviewJudges = judges.filter(judge => judge.stage === 'interview');
@@ -915,9 +921,9 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       button('下載全部考官明細', downloadAll)));
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
-      : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入評分總表專用密碼即可查閱排名、明細及下載。')])],
+      : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
     ['interview', '面談紀錄', resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes)
-      : resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入評分總表專用密碼即可查閱及下載面談紀錄。')],
+      : resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入招生操作密碼即可查閱及下載面談紀錄。')],
     ['queue', '現場叫號', queueControls(queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
       applicantRosterPanel(applicants)],
