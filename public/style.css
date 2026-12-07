@@ -37,10 +37,8 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .panel { background: white; border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 3vw, 1.5rem); margin: 1rem 0; min-width: 0; }
 .narrow { max-width: 31rem; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
-.stack[hidden], .judge-bound-slots[hidden] { display: none; }
+.stack[hidden] { display: none; }
 .judge-slot-summary { margin: 0 0 .75rem; }
-.judge-bound-slots { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1rem; padding: 0; list-style: none; }
-.judge-bound-slots li { padding: .2rem .55rem; border-radius: .45rem; background: #f6eddb; color: #634514; font-size: .875rem; }
 .columns { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 1rem; align-items: start; }
 .photo-section { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
 .photo-section > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

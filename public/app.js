@@ -202,9 +202,10 @@ function showJoin() {
   const eventId = config.event.id;
   const select = element('select', { required: true });
   const summary = element('p', { className: 'muted judge-slot-summary', role: 'status' });
-  const boundSlots = element('ul', { className: 'judge-bound-slots', ariaLabel: '裝置使用中的考官' });
   const name = element('input', { required: true, maxLength: 40, autocomplete: 'name', placeholder: '請輸入姓名' });
   const nameHint = element('small', { id: 'judge-name-hint', className: 'muted', hidden: true });
+  const nameField = element('div', {}, label('姓名', name), nameHint);
+  const join = submit('進入應試名單');
   name.setAttribute('aria-describedby', nameHint.id);
   let refreshRequest = 0;
   let currentSlots;
@@ -221,8 +222,8 @@ function showJoin() {
     judgeToken = result.token;
     localStorage.setItem(judgeTokenKey, judgeToken);
     await show();
-  }, label('可選考官編號', select), element('div', {}, label('姓名', name), nameHint), submit('進入應試名單'));
-  const card = panel(summary, boundSlots, form);
+  }, label('考官編號', select), nameField, join);
+  const card = panel(summary, form);
   card.classList.add('narrow');
   select.onchange = updateNameHint;
 
@@ -234,35 +235,26 @@ function showJoin() {
   }
 
   function renderSlots(allSlots) {
-    const slots = allSlots.filter(slot => slot.stage === judgeStage);
+    const slots = allSlots.filter(slot => slot.stage === judgeStage).sort((a, b) => a.id - b.id);
     const signature = JSON.stringify(slots.map(({ id, registered, taken }) => [id, registered, taken]));
     if (signature === currentSlots) return;
     currentSlots = signature;
     const available = slots.filter(slot => !slot.taken);
-    const inUse = slots.filter(slot => slot.taken);
-    const unregistered = available.filter(slot => !slot.registered);
-    const released = available.filter(slot => slot.registered);
     const selection = select.value;
     select.replaceChildren(option('', '請選擇考官編號'),
-      ...[
-        ['未登記', unregistered],
-        ['已登記・須輸入原姓名', released],
-      ].filter(([, group]) => group.length).map(([title, group]) => element('optgroup', { label: title },
-        group.map(slot => {
-          const item = option(slot.id, number(slot.id) + ' 號考官');
-          item.dataset.registered = String(Boolean(slot.registered));
-          return item;
-        }))));
+      ...slots.map(slot => {
+        const status = slot.taken ? '裝置使用中' : slot.registered ? '已登記，須輸入原姓名' : '未登記';
+        const item = option(slot.id, number(slot.id) + ' 號考官（' + status + '）', slot.taken);
+        item.dataset.registered = String(Boolean(slot.registered));
+        return item;
+      }));
     select.value = available.some(slot => String(slot.id) === selection) ? selection : '';
     updateNameHint();
-    boundSlots.replaceChildren(...inUse.map(slot =>
-      element('li', {}, number(slot.id) + ' 號考官 · 裝置使用中')));
-    boundSlots.hidden = !inUse.length;
-    form.hidden = !available.length;
+    form.hidden = !slots.length;
+    join.hidden = nameField.hidden = !available.length;
+    summary.hidden = Boolean(available.length);
     summary.textContent = !slots.length ? '請等招生管理人員設定考官名額。' :
-      !available.length ? '所有考官裝置都在使用中，請等裝置釋放。' :
-        '未登記 ' + unregistered.length + ' 位，已登記可重新報到 ' + released.length +
-        ' 位，裝置使用中 ' + inUse.length + ' 位。';
+      available.length ? '' : '所有考官裝置都在使用中，請等裝置釋放。';
   }
 
   async function refreshSlots() {
@@ -1134,7 +1126,7 @@ function eventManagement({ events, activeEvent }) {
   }, label('場次名稱', name), label('招生操作密碼', createPassword), submit('新增場次'));
   return [panel(element('h2', {}, '切換場次'), activate),
     panel(element('h2', {}, '新增場次'), element('p', { className: 'muted' },
-      config.staticDemo ? '新增場次會建立空白名單。' : '新增後，請切換到該場次，再匯入該場的應試名單。'), create)];
+      '新增後，請切換到該場次，再匯入該場的應試名單。'), create)];
 }
 
 function judgeTimerSettings(stage, title, enabled, eventId) {
@@ -1262,14 +1254,14 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     ['review-log', '評分紀錄', reviewLog ? reviewLog.section :
       resultsUnlockPanel('評分紀錄', '本場測試結束後，輸入招生操作密碼即可查閱歷次送出的評分。')],
     ['queue', '現場叫號', queueControls(queues)],
-    ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
+    ['roster', '應試名單', panel(importer), questionnaireSettings(questionnaireFields),
       applicantRosterPanel(applicants)],
     ['judges', '考官管理', panel(element('h2', {}, '考官計時器'),
       element('p', { className: 'muted' }, '關閉會結束該組倒數，並在考官頁面隱藏該組計時器。'),
       element('div', { className: 'stack' }, Object.entries(timerStages).map(([stage, title]) =>
         judgeTimerSettings(stage, title, timerSettings[stage], eventId)))),
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
-      config.staticDemo ? null : panel(devices)],
+      panel(devices)],
     ['events', '場次管理', ...eventManagement(events)],
   ], section => { if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open); });
   app.replaceChildren(heading('招生管理', resultsUnlocked
