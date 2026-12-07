@@ -1152,16 +1152,18 @@ function reviewLogPanel(eventId) {
   return { section, open: () => { if (nextBefore === undefined) void load(); } };
 }
 
-function admissionsPanel(applicants, admissions) {
+function admissionsPanel(applicants, admissions, admissionSecondVoices) {
   const title = element('h2', {}, '最終錄取名單');
   const updateRequired = '目前的伺服器版本尚未支援儲存錄取名單，請聯絡管理員更新部署。';
-  if (admissions == null) return panel(title, element('p', { role: 'status' }, updateRequired));
+  if (admissions == null || admissionSecondVoices == null) {
+    return panel(title, element('p', { role: 'status' }, updateRequired));
+  }
   if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
   const savedList = element('div', { ariaLive: 'polite' });
   function renderSaved() {
     const rows = applicants.filter(person => Object.hasOwn(admissions, person.id))
-      .map(person => [number(person.id), person.name, admissions[person.id]]);
-    savedList.replaceChildren(rows.length ? dataTable(['報名編號', '稱呼', '最終聲部'], rows)
+      .map(person => [number(person.id), person.name, admissions[person.id], admissionSecondVoices[person.id] ?? '—']);
+    savedList.replaceChildren(rows.length ? dataTable(['報名編號', '稱呼', '第一順位', '第二順位'], rows, [], 'admission-table')
       : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'));
   }
   renderSaved();
@@ -1170,32 +1172,47 @@ function admissionsPanel(applicants, admissions) {
     const selected = element('input', { type: 'checkbox', className: 'admission-checkbox',
       checked: Object.hasOwn(admissions, person.id),
       ariaLabel: '錄取 ' + name });
-    const voice = element('select', { ariaLabel: name + '的最終聲部' },
+    const voice = element('select', { ariaLabel: name + '的最終聲部第一順位' },
       option('', '請選擇'), voiceOptions.map(value => option(value, value)));
+    const secondVoice = element('select', { ariaLabel: name + '的最終聲部第二順位' },
+      option('', '未選擇'), voiceOptions.map(value => option(value, value)));
     voice.value = admissions[person.id] ?? '';
+    secondVoice.value = admissionSecondVoices[person.id] ?? '';
     function update() {
       voice.disabled = !selected.checked;
       voice.required = selected.checked;
+      secondVoice.disabled = !selected.checked || !voice.value;
+      if (secondVoice.value === voice.value) secondVoice.value = '';
+      for (const choice of secondVoice.options) {
+        choice.disabled = Boolean(choice.value && choice.value === voice.value);
+      }
     }
-    selected.onchange = update;
+    selected.onchange = voice.onchange = update;
     update();
-    return { person, selected, voice };
+    return { person, selected, voice, secondVoice };
   });
   const editor = element('details', { open: !Object.keys(admissions).length },
     element('summary', {}, '編輯錄取名單'),
     formWith(async () => {
-      const selected = Object.fromEntries(choices.filter(choice => choice.selected.checked)
-        .map(({ person, voice }) => [person.id, voice.value]));
+      const admitted = choices.filter(choice => choice.selected.checked);
+      const selected = Object.fromEntries(admitted.map(({ person, voice }) => [person.id, voice.value]));
+      const secondVoices = Object.fromEntries(admitted.filter(({ secondVoice }) => secondVoice.value)
+        .map(({ person, secondVoice }) => [person.id, secondVoice.value]));
       try {
-        ({ admissions } = await api('results', adminKey, { previous: admissions, admissions: selected }));
+        ({ admissions, admissionSecondVoices } = await api('results', adminKey, {
+          previous: admissions, admissions: selected,
+          previousSecondVoices: admissionSecondVoices, admissionSecondVoices: secondVoices,
+        }));
       } catch (error) {
         if (error.status === 400 && error.message === '操作有誤。') throw new Error(updateRequired);
         throw error;
       }
       renderSaved();
       notify('已儲存最終錄取名單');
-    }, dataTable(['錄取', '報名編號', '稱呼', '最終聲部'], choices.map(({ person, selected, voice }) =>
-      [selected, number(person.id), person.name, voice])),
+    }, dataTable(['錄取', '應試者', '最終聲部'], choices.map(({ person, selected, voice, secondVoice }) =>
+      [selected, number(person.id) + ' · ' + person.name,
+        element('div', { className: 'stack admission-voices' }, label('第一順位', voice), label('第二順位', secondVoice))]),
+    [], 'admission-table admission-editor'),
     submit('儲存錄取名單')));
   return panel(title, savedList, editor);
 }
@@ -1340,7 +1357,7 @@ function scoresForResults(person, excludedJudges, dropLowest, dropHighest) {
 }
 
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
-  resultsUnlocked, admissions, questionnaireFields }, events, timerSection) {
+  resultsUnlocked, admissions, admissionSecondVoices, questionnaireFields }, events, timerSection) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const registeredCount = auditionJudges.length;
@@ -1469,7 +1486,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
         element('div', { className: 'row' }, chartTitle, chartScale), chart)));
   const reviewLog = resultsUnlocked ? reviewLogPanel(eventId) : null;
   const sections = adminSections([
-    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
+    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions, admissionSecondVoices), detail]
       : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
     ['interview', '面談紀錄', resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes)
       : resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入招生操作密碼即可查閱及下載面談紀錄。')],
