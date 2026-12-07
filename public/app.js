@@ -824,7 +824,7 @@ function judgeSlotControls(stage, judgeCount) {
     type: 'number', inputMode: 'numeric', min: minimum, max: 99, step: 1, required: true, value: judgeCount || (minimum === 0 ? 0 : ''),
   });
   return panel(element('h2', {}, title),
-    stage === 'audition' ? element('p', { className: 'muted' }, '試唱考官名額用於判定評分是否評齊。') : null,
+    stage === 'audition' ? element('p', { className: 'muted' }, '名額決定可登記的考官編號，評齊進度以已登記考官為準。') : null,
     formWith(async () => {
       if (count.valueAsNumber < judgeCount &&
           !confirm('要減少考官名額嗎？')) return;
@@ -1208,27 +1208,59 @@ function judgeTimerSettings(stage, title, enabled, eventId) {
   return element('div', { className: 'row' }, toggle, status);
 }
 
+function scoresForResults(person, excludedJudges, dropLowest, dropHighest) {
+  const lowest = Number(dropLowest);
+  const highest = Number(dropHighest);
+  let reviews = person.reviews.filter(review => !excludedJudges.has(review.judge)).map(review => ({
+    ...review, total: review.scores.reduce((sum, score) => sum + score, 0),
+  }));
+  if ((lowest || highest) && reviews.length > lowest + highest) {
+    reviews.sort((a, b) => a.total - b.total || a.judge - b.judge);
+    reviews = reviews.slice(lowest, reviews.length - highest);
+  }
+  const means = reviews.length ? config.items.map((_, i) =>
+    reviews.reduce((sum, review) => sum + review.scores[i], 0) / reviews.length) : null;
+  const total = reviews.length ? reviews.reduce((sum, review) => sum + review.total, 0) / reviews.length : null;
+  return { ...person, means, total, countedReviews: reviews.length };
+}
+
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
   resultsUnlocked, admissions, questionnaireFields, timerSettings }, events, timerSection) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
-  const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
+  const auditionJudges = judges.filter(judge => judge.stage === 'audition');
+  const registeredCount = auditionJudges.length;
+  const isComplete = person => registeredCount > 0 && person.reviews.length === registeredCount;
   const completed = applicants.filter(isComplete).length;
   const order = element('select', {},
     option('total', '綜合分數'), config.items.map((item, i) => option(i, item)), option('id', '報名編號'));
   const filter = element('select', {}, option('all', '全部'), option('complete', '已評齊'), option('incomplete', '尚未評齊'));
+  const dropLowest = element('input', { type: 'checkbox' });
+  const dropHighest = element('input', { type: 'checkbox' });
+  const excludedInputs = auditionJudges.map(judge => ({
+    judge, input: element('input', { type: 'checkbox' }),
+  }));
+  const exclusionLabel = (text, input) => element('label', { className: 'confirmation' }, input, text);
+  const exclusionControls = element('details', {},
+    element('summary', {}, '剔除評分'),
+    element('p', { className: 'muted' }, '先排除勾選的考官，再依每位應試者的單份總分剔除最高或最低各一份。同分依考官編號排序，最低取編號較小者，最高取較大者。若剔除最高或最低會使評分歸零，則保留剩餘評分。'),
+    element('div', { className: 'row metrics' },
+      exclusionLabel('剔除最高分', dropHighest), exclusionLabel('剔除最低分', dropLowest)),
+    element('div', { className: 'row metrics' },
+      excludedInputs.map(({ judge, input }) => exclusionLabel('排除 ' + judgeLabel(judge), input))));
   const region = element('div');
   const chart = element('div', { ariaLive: 'polite' });
   const chartTitle = element('h3', {});
   const chartScale = element('small', { className: 'right' });
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
-  const headers = ['名次', '報名編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官'];
+  const headers = ['名次', '報名編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官', '計分份數'];
   let exportRows = [];
   function renderTable() {
     const key = order.value;
     const chartKey = key === 'id' ? 'total' : key;
-    const people = [...applicants].sort((a, b) => key === 'id' ? a.id - b.id :
-      Number(isComplete(b)) - Number(isComplete(a)) ||
-      (rating(b, key) ?? -1) - (rating(a, key) ?? -1) || a.id - b.id);
+    const excludedJudges = new Set(excludedInputs.filter(({ input }) => input.checked).map(({ judge }) => judge.id));
+    const people = applicants.map(person => scoresForResults(person, excludedJudges, dropLowest.checked, dropHighest.checked))
+      .sort((a, b) => key === 'id' ? a.id - b.id :
+        (rating(b, key) ?? -1) - (rating(a, key) ?? -1) || a.id - b.id);
     let rank = 0;
     let eligible = 0;
     let preceding = null;
@@ -1238,7 +1270,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       const complete = isComplete(person);
       const score = rating(person, key);
       let place = '—';
-      if (key !== 'id' && complete) {
+      if (key !== 'id' && Number.isFinite(score)) {
         eligible++;
         if (score !== preceding) rank = eligible;
         preceding = score;
@@ -1250,7 +1282,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       exportRows.push([place, number(person.id), person.name,
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
         person.total?.toFixed(2) ?? '—', person.goldenCount,
-        person.reviews.length + ' / ' + judgeCount]);
+        person.reviews.length + ' / ' + registeredCount, person.countedReviews]);
     }
     const linkedRows = exportRows.map(([rank, id, name, ...scores]) =>
       [rank, id, questionnaireLink(Number(id), name), ...scores]);
@@ -1260,10 +1292,11 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       const maxScore = chartKey === 'total' ? config.max * config.items.length : config.max;
       chartTitle.textContent = chartKey === 'total' ? '總分比較' : config.items[Number(chartKey)] + '比較';
       chartScale.textContent = '滿分 ' + maxScore;
-      drawScoreChart(chart, chartScores, maxScore, judgeCount);
+      drawScoreChart(chart, chartScores, maxScore, registeredCount);
     }
   }
   order.onchange = filter.onchange = renderTable;
+  exclusionControls.onchange = renderTable;
   renderTable();
 
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
@@ -1281,7 +1314,6 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       notify('已匯入 ' + count + ' 位應試者');
     }, label('CSV 檔案', file), label('招生操作密碼', importPassword), submit('匯入名單')));
 
-  const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const interviewJudges = judges.filter(judge => judge.stage === 'interview');
   const { detail, downloadAll } = resultsUnlocked ? judgeReviewDetails(auditionJudges, applicants) : {};
   const devices = element('details', {}, element('summary', {}, '考官裝置'),
@@ -1295,8 +1327,9 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       }, 'right'))));
 
   const scorePanel = panel(element('h2', {}, '評分總表'),
-    element('p', { className: 'muted' }, '各項取已提交考官的平均，綜合分數為五項平均分相加。考官全數提交後列入名次，同分並列。'),
+    element('p', { className: 'muted' }, '各項取納入計分的評分平均，綜合分數為各項平均相加。有計分即可排名，同分並列。評齊進度以已登記考官為準，Golden 票數依原投票紀錄顯示。'),
     element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
+    exclusionControls,
     element('section', { className: 'total-chart', ariaLabel: '分數比較' },
       element('div', { className: 'row' }, chartTitle, chartScale), chart),
     region, element('div', { className: 'row metrics' },
