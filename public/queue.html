@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f4ef">
+  <meta name="theme-color" content="#f7f6f2">
   <meta name="robots" content="noindex, nofollow">
   <title>現場叫號 · G 大調合唱團</title>
   <link rel="stylesheet" href="/style.css">
@@ -26,15 +26,13 @@
       <p id="queue-event" class="page-subtitle" hidden></p>
     </div>
     <section id="ticket-panel" class="panel ticket-panel">
-      <div class="ticket-header">
-        <h2>我的號碼牌</h2>
-      </div>
+      <h2>我的號碼牌</h2>
       <p id="my-number" class="queue-number" aria-live="polite">—</p>
       <details id="number-editor" open>
         <summary>設定我的應試編號</summary>
         <form id="number-form" class="stack">
           <label>叫號號碼
-            <input id="number-input" inputmode="numeric" pattern="[0-9]{1,9}" maxlength="9" placeholder="輸入號碼，例如 5" required>
+            <input id="number-input" inputmode="numeric" pattern="[0-9]{1,9}" maxlength="9" placeholder="例如：5" required>
           </label>
           <button class="primary" type="submit">顯示我的號碼</button>
         </form>
@@ -42,28 +40,22 @@
     </section>
     <div class="queue-grid" aria-live="polite">
       <section class="panel queue-card">
-        <div class="queue-card-top">
-          <h2>面試</h2>
-          <span class="badge badge-neutral">面試區</span>
-        </div>
-        <dl>
+        <h2>面試</h2>
+        <dl class="queue-current-block">
           <div><dt>目前號碼</dt><dd id="interview-current" class="queue-number">—</dd></div>
         </dl>
         <p id="interview-note" class="queue-note" role="status"></p>
-        <h3>預計候位順序</h3>
+        <h3>預計候位</h3>
         <ol id="interview-waiting" class="queue-waiting" role="list" hidden></ol>
         <p id="interview-empty" class="muted">—</p>
       </section>
       <section class="panel queue-card">
-        <div class="queue-card-top">
-          <h2>試唱</h2>
-          <span class="badge badge-neutral">試唱區</span>
-        </div>
-        <dl>
+        <h2>試唱</h2>
+        <dl class="queue-current-block">
           <div><dt>目前號碼</dt><dd id="audition-current" class="queue-number">—</dd></div>
         </dl>
         <p id="audition-note" class="queue-note" role="status"></p>
-        <h3>預計候位順序</h3>
+        <h3>預計候位</h3>
         <ol id="audition-waiting" class="queue-waiting" role="list" hidden></ol>
         <p id="audition-empty" class="muted">—</p>
       </section>

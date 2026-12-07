@@ -236,7 +236,7 @@ async function initQuestionnaire() {
     photo.replaceChildren(photoSection(applicant, 'applicant-photo', token, { cameraFacing: 'user' }));
     const answers = document.querySelector('#applicant-answers');
     answers.replaceChildren(renderQuestionnaire(applicant.answers, setupSupplement(applicant, token, login),
-      { openFirst: true }));
+      { openFirst: false }));
     document.querySelector('#applicant-details').hidden = false;
     status.textContent = '';
     void refreshCall();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f4ef">
+  <meta name="theme-color" content="#f7f6f2">
   <meta name="robots" content="noindex, nofollow">
   <meta name="referrer" content="no-referrer">
   <title>我的問卷回覆 · G 大調合唱團</title>
@@ -24,38 +24,52 @@
   </header>
   <main class="queue-page">
     <div class="page-heading">
-      <h1>我的問卷回覆</h1>
+      <h1>我的報到與問卷</h1>
       <p id="applicant-event" class="page-subtitle" hidden></p>
     </div>
     <p id="applicant-status" role="status">載入中…</p>
-    <section id="applicant-details" class="panel" hidden>
+
+    <div id="applicant-details" class="stack-lg" hidden>
       <strong id="applicant-call-status" class="queue-note is-called" role="status"></strong>
-      <div class="applicant-header-card">
-        <h2 id="applicant-name"></h2>
-        <p>請先核對下方的問卷資料。如有需要，可在「第五部分｜現場補充資訊」填寫補充或更正說明。</p>
-      </div>
-      <div id="applicant-photo"></div>
-      <div id="applicant-answers"></div>
-      <form id="applicant-supplement" class="stack">
-        <label for="supplement-content">補充或更正說明</label>
-        <textarea id="supplement-content" maxlength="500" rows="5" placeholder="有需要補充或更正的事項可在此填寫…" aria-describedby="supplement-help supplement-count"></textarea>
-        <p id="supplement-count" class="muted">0 / 500</p>
-        <p id="supplement-help" class="muted">最多 500 字，儲存後考官即可查看，原問卷內容會保留。若要刪除補充說明，請清空欄位後再儲存。</p>
-        <button class="primary" type="submit" disabled>儲存補充說明</button>
-        <p id="supplement-status" role="status"></p>
-      </form>
-      <div class="check-in-card">
+
+      <section class="panel applicant-checkin-panel">
+        <div class="applicant-greeting">
+          <h2 id="applicant-name"></h2>
+          <span id="applicant-check-in-status" role="status"></span>
+        </div>
         <p id="applicant-check-in-guide" class="check-in-guide">
-          確認資料無誤後，請按下<strong>「報到取號」</strong>。取得號碼後，可前往<strong>「現場叫號」</strong>查看候位進度。
+          核對下方問卷無誤後，按「報到取號」領取號碼。
         </p>
-        <button id="applicant-check-in" aria-describedby="applicant-check-in-guide" class="primary" type="button">報到取號</button>
-        <span id="applicant-check-in-status" role="status"></span>
+        <div class="applicant-primary-actions">
+          <button id="applicant-check-in" aria-describedby="applicant-check-in-guide" class="primary" type="button">報到取號</button>
+          <a class="action-link" href="/applicant/queue/">查看現場叫號 →</a>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>個人照片</h2>
+        <div id="applicant-photo"></div>
+      </section>
+
+      <section class="panel">
+        <h2>問卷內容</h2>
+        <p class="section-hint">點選下方標題展開核對；需要補充或更正請開啟第五部分。</p>
+        <div id="applicant-answers"></div>
+        <form id="applicant-supplement" class="stack">
+          <label for="supplement-content">補充或更正說明</label>
+          <textarea id="supplement-content" maxlength="500" rows="5" placeholder="有需要補充或更正的事項可在此填寫…" aria-describedby="supplement-help supplement-count"></textarea>
+          <p id="supplement-count" class="muted">0 / 500</p>
+          <p id="supplement-help" class="muted">最多 500 字，儲存後考官即可查看，原問卷內容會保留。清空欄位後儲存可刪除說明。</p>
+          <button class="primary" type="submit" disabled>儲存補充說明</button>
+          <p id="supplement-status" role="status"></p>
+        </form>
+      </section>
+
+      <div class="page-footer-action">
+        <button id="applicant-close" class="ghost" type="button">登出面試者帳號</button>
       </div>
-      <div class="applicant-footer-actions">
-        <a class="action-link" href="/applicant/queue/">查看現場叫號 →</a>
-        <button id="applicant-close" type="button">登出</button>
-      </div>
-    </section>
+    </div>
+
     <a id="applicant-login-link" class="back-button" href="/applicant/" hidden>← 返回面試者首頁</a>
   </main>
 </body>

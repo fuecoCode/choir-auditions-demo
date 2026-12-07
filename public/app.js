@@ -593,14 +593,19 @@ function showRoster({ judge, applicants }) {
     max: Math.max(1, applicants.length),
     ariaLabel: done + '進度',
   });
-  const summaryCard = element('section', { className: 'roster-summary-card' },
-    element('div', { className: 'roster-summary-top' },
-      element('span', { className: 'roster-progress-label' }, done + ' ' + completed + ' / ' + applicants.length),
-      button('更新名單', () => show(), 'compact-button')),
+  const headerBar = element('div', { className: 'page-heading roster-heading' },
+    config.demo ? element('span', { className: 'demo-pill', textContent: '展示模式 · 虛構資料' }) : null,
+    element('div', { className: 'heading-row' },
+      element('h1', { textContent: '應試名單' }),
+      button('更新名單', () => show(), 'compact-button ghost')),
+    element('p', { className: 'page-subtitle',
+      textContent: [config.event?.name, judgeLabel(judge), done + ' ' + completed + '/' + applicants.length].filter(Boolean).join(' · ') }),
     progress);
-  app.replaceChildren(heading('應試名單', judgeLabel(judge)), judgeQueueStatus(updateSupplements),
-    summaryCard,
-    panel(element('h2', {}, '選擇應試者'), element('div', { className: 'roster-controls' }, search, filterBar), list));
+  app.replaceChildren(
+    headerBar,
+    judgeQueueStatus(updateSupplements),
+    element('div', { className: 'roster-controls' }, search, filterBar),
+    list);
 }
 
 const pitchOptions = Array.from({ length: 49 }, (_, i) => {
@@ -810,14 +815,14 @@ function showStaffLogin() {
     app.replaceChildren(
       element('div', { className: 'page-heading' },
         element('h1', {}, '考官專區'),
-        element('p', { className: 'page-subtitle' }, '請選擇負責的考官組別。')),
-      element('div', { className: 'home-grid' },
+        element('p', { className: 'page-subtitle' }, '請選擇負責的組別。')),
+      element('div', { className: 'home-list narrow' },
         Object.entries(judgeStages).map(([stage, title]) =>
-          element('a', { className: 'portal-card', href: '?stage=' + stage },
-            element('div', { className: 'portal-card-main' },
+          element('a', { className: 'portal-row', href: '?stage=' + stage },
+            element('div', { className: 'portal-row-main' },
               element('div', {},
-                element('span', { className: 'portal-title' }, title + '考官入口'),
-                element('span', { className: 'portal-desc' }, stage === 'audition' ? '五項評分、音域聲部與 Golden' : '查閱問卷並撰寫面談紀錄'))),
+                element('span', { className: 'portal-title' }, title + '考官'),
+                element('span', { className: 'portal-desc' }, stage === 'audition' ? '試唱評分、音域與聲部' : '查看問卷與面談紀錄'))),
             element('span', { className: 'portal-arrow', ariaHidden: 'true' }, '→')))));
     return;
   }
@@ -892,10 +897,10 @@ function download(filename, rows) {
 
 function queueControls(queues) {
   const queueLink = element('a', { href: '/queue', target: '_blank', rel: 'noopener', className: 'action-link compact-button right' }, '公開叫號頁 ↗');
-  const heading = element('div', { className: 'row' }, element('h2', {}, '現場叫號'), queueLink);
+  const heading = element('div', { className: 'row queue-section-header' }, element('h2', {}, '現場叫號'), queueLink);
   const status = element('p', { role: 'status', className: 'muted queue-control-status' });
   const grid = element('div', { className: 'queue-grid' });
-  const controls = panel(heading, status, grid);
+  const controls = element('div', { className: 'stack' }, heading, status, grid);
   const format = person => person ? number(person.number) + ' 號 · ' + person.name : '—';
   let busy = false;
   let polling = false;
@@ -985,7 +990,7 @@ function queueControls(queues) {
       event.preventDefault();
       if (!busy && choices.value) change(stage, 'rejoin', Number(choices.value));
     };
-    return element('section', { className: 'queue-stage staff-queue-stage' }, element('h3', {}, title),
+    return element('section', { className: 'panel staff-queue-stage' }, element('h3', {}, title),
       element('dl', { className: 'queue-at-a-glance' },
         element('div', {}, element('dt', {}, '目前叫號'), element('dd', {}, format(queue.current))),
         element('div', {}, element('dt', {}, '下一位'), element('dd', {}, format(queue.next)))),
@@ -1305,51 +1310,75 @@ function interviewNotesPanel(judges, applicants, notes) {
 }
 
 function applicantRosterPanel(applicants) {
-  const title = element('h2', {}, '應試名單');
-  if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
+  const checkedInCount = applicants.filter(person => person.queueNumber != null).length;
+  const header = element('div', { className: 'row' },
+    element('h2', {}, '應試名單'),
+    applicants.length ? element('small', { className: 'right' }, '已報到 ' + checkedInCount + ' / ' + applicants.length) : null);
+  if (!applicants.length) return panel(header, element('p', { className: 'muted' }, '目前沒有應試資料。'));
 
-  const headers = ['報名編號', '稱呼', '報到狀態', '叫號號碼', '面試狀態'];
-  const rows = applicants.map(person => {
-    const action = person.cancelled ? '恢復面試' : '取消面試';
-    const change = button(action, async () => {
-      if (!confirm('確定要為「' + person.name + '」' + action + '？')) return;
-      change.disabled = true;
-      try {
-        await api('applicant-status', adminKey, { applicant: person.id, cancelled: !person.cancelled });
-        await show();
-        notify(person.name + '已' + (person.cancelled ? '恢復面試' : '取消面試'));
-      } catch (error) {
-        notify(error.message);
-        change.disabled = false;
-      }
-    }, 'compact-button');
-    change.setAttribute('aria-label', person.name + ' · ' + action);
-    let checkIn = null;
-    if (person.queueNumber == null && !person.cancelled) {
-      checkIn = button('協助報到', async () => {
-        if (!confirm('確定要為「' + person.name + '」報到？')) return;
-        checkIn.disabled = true;
+  const search = element('input', { type: 'search', placeholder: '搜尋編號、號碼或稱呼…', ariaLabel: '搜尋應試者' });
+  const list = element('div', { className: 'admin-roster-list' });
+
+  function renderCards() {
+    const query = search.value.trim().toLowerCase();
+    const matches = applicants.filter(person =>
+      !query ||
+      number(person.id).includes(query) ||
+      (person.queueNumber != null && number(person.queueNumber).includes(query)) ||
+      person.name.toLowerCase().includes(query));
+    list.replaceChildren(...matches.map(person => {
+      const action = person.cancelled ? '恢復面試' : '取消面試';
+      const change = button(action, async () => {
+        if (!confirm('確定要為「' + person.name + '」' + action + '？')) return;
+        change.disabled = true;
         try {
-          const { queueNumber } = await api('staff-check-in', adminKey, { applicant: person.id });
+          await api('applicant-status', adminKey, { applicant: person.id, cancelled: !person.cancelled });
           await show();
-          notify(person.name + '已報到，叫號號碼為 ' + number(queueNumber) + ' 號。');
+          notify(person.name + '已' + (person.cancelled ? '恢復面試' : '取消面試'));
         } catch (error) {
           notify(error.message);
-          checkIn.disabled = false;
+          change.disabled = false;
         }
-      }, 'compact-button primary');
-      checkIn.setAttribute('aria-label', person.name + ' · 協助報到');
-    }
-    const checkInBadge = element('span', { className: person.queueNumber == null ? 'badge badge-neutral' : 'badge badge-success' },
-      person.queueNumber == null ? '尚未報到' : '已報到');
-    const interviewBadge = element('span', { className: person.cancelled ? 'badge badge-danger' : 'badge badge-success' },
-      person.cancelled ? '已取消面試' : '可面試');
-    return [number(person.id), questionnaireLink(person.id, person.name),
-      element('div', { className: 'row' }, checkInBadge, checkIn),
-      person.queueNumber == null ? '—' : number(person.queueNumber) + ' 號',
-      element('div', { className: 'row' }, interviewBadge, change)];
-  });
-  return panel(title, dataTable(headers, rows, [], 'applicant-name-table'));
+      }, 'compact-button ghost');
+      change.setAttribute('aria-label', person.name + ' · ' + action);
+
+      let checkIn = null;
+      if (person.queueNumber == null && !person.cancelled) {
+        checkIn = button('協助報到', async () => {
+          if (!confirm('確定要為「' + person.name + '」報到？')) return;
+          checkIn.disabled = true;
+          try {
+            const { queueNumber } = await api('staff-check-in', adminKey, { applicant: person.id });
+            await show();
+            notify(person.name + '已報到，叫號號碼為 ' + number(queueNumber) + ' 號。');
+          } catch (error) {
+            notify(error.message);
+            checkIn.disabled = false;
+          }
+        }, 'compact-button primary');
+        checkIn.setAttribute('aria-label', person.name + ' · 協助報到');
+      }
+
+      const queueTag = person.cancelled
+        ? element('span', { className: 'badge badge-danger' }, '已取消')
+        : person.queueNumber != null
+          ? element('span', { className: 'badge badge-success' }, '叫號 ' + number(person.queueNumber) + ' 號')
+          : element('span', { className: 'muted admin-roster-status' }, '尚未報到');
+
+      return element('article', { className: 'admin-roster-item' + (person.cancelled ? ' is-cancelled' : '') },
+        element('div', { className: 'admin-roster-top' },
+          element('div', { className: 'admin-roster-id' },
+            element('span', { className: 'admin-roster-num' }, '#' + number(person.id)),
+            questionnaireLink(person.id, person.name)),
+          queueTag),
+        element('div', { className: 'admin-roster-actions' }, checkIn, change));
+    }));
+    if (!matches.length) list.append(element('p', { className: 'muted' }, '沒有符合條件的應試者。'));
+  }
+
+  search.oninput = renderCards;
+  renderCards();
+  return panel(header, element('div', { className: 'stack' }, search, list));
 }
 
 function questionnaireSettings(fields) {
@@ -1552,7 +1581,9 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       }, 'compact-button'))) : element('p', { className: 'muted' }, '目前尚未有考官登記。'));
 
   const scorePanel = panel(element('h2', {}, '評分總表'),
-    element('p', { className: 'muted' }, '各項取納入計分的評分平均，綜合分數為各項平均相加。有計分即可排名，同分並列。評齊進度以已登記考官為準，Golden 與聲部票數按原始紀錄計算，每個聲部順位各計一票。'),
+    element('details', { className: 'help-disclosure' },
+      element('summary', {}, '計分規則說明'),
+      element('p', { className: 'muted' }, '各項取納入計分的評分平均，綜合分數為各項平均相加。有計分即可排名，同分並列。評齊進度以已登記考官為準，Golden 與聲部票數按原始紀錄計算，每個聲部順位各計一票。')),
     element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
     exclusionControls,
     table.controls, table.content, element('div', { className: 'row metrics' },
@@ -1577,20 +1608,27 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       panel(devices)],
     ['events', '場次管理', ...eventManagement(events)],
   ], section => { if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open); });
-  app.replaceChildren(heading('招生管理', resultsUnlocked
-    ? '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者' : '共 ' + applicants.length + ' 位應試者'),
-    element('div', { className: 'admin-toolbar' }, button('重新整理', () => show()),
-      resultsUnlocked ? button('重新鎖定結果', async () => {
-        if (!confirm('要為本場所有工作人員重新鎖定評分總表、評分紀錄和面談紀錄嗎？')) return;
-        try {
-          await api('results-lock', adminKey, {}, events.activeEvent);
-          await show();
-          notify('已鎖定本場的評分總表、評分紀錄與面談紀錄');
-        } catch (error) {
-          notify(error.message);
-        }
-      }) : null,
-      button('退出管理', clearStaffSession, 'ghost right')),
+  app.replaceChildren(
+    element('div', { className: 'page-heading' },
+      config.demo ? element('span', { className: 'demo-pill', textContent: '展示模式 · 虛構資料' }) : null,
+      element('div', { className: 'heading-row' },
+        element('h1', { textContent: '招生管理' }),
+        element('div', { className: 'row' },
+          button('重新整理', () => show(), 'compact-button ghost'),
+          resultsUnlocked ? button('鎖定結果', async () => {
+            if (!confirm('要為本場所有工作人員重新鎖定評分總表、評分紀錄和面談紀錄嗎？')) return;
+            try {
+              await api('results-lock', adminKey, {}, events.activeEvent);
+              await show();
+              notify('已鎖定本場的評分總表、評分紀錄與面談紀錄');
+            } catch (error) {
+              notify(error.message);
+            }
+          }, 'compact-button') : null)),
+      element('p', { className: 'page-subtitle',
+        textContent: [config.event?.name, resultsUnlocked
+          ? '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者'
+          : '共 ' + applicants.length + ' 位應試者'].filter(Boolean).join(' · ') })),
     sections);
 }
 
