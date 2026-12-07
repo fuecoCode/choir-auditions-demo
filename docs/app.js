@@ -183,19 +183,124 @@ function judgeLabel(judge) {
   return judgeStages[judge.stage] + ' ' + number(judge.id) + ' 號考官 · ' + judge.name;
 }
 
+const timerStages = { interview: '面試', audition: '試唱' };
+
+function judgeTimer(stage, title, token, eventId) {
+  const countdown = element('span', { className: 'judge-timer-value', role: 'timer',
+    ariaLabel: title + '剩餘時間', textContent: '05:00' });
+  const status = element('small', { role: 'status' }, '等待同步');
+  const minutes = element('input', { type: 'number', min: 0, max: 99, step: 1, value: 5, required: true });
+  const seconds = element('input', { type: 'number', min: 0, max: 59, step: 1, value: 0, required: true });
+  const saveTime = button('儲存時間', () => save(false));
+  const start = submit('開始計時');
+  const form = element('form', { className: 'judge-timer-form' },
+    element('div', { className: 'range' }, label('分鐘', minutes), label('秒', seconds)),
+    element('div', { className: 'row' }, saveTime, start));
+  const section = element('section', { className: 'judge-timer-section', hidden: true },
+    element('h2', {}, title + '計時器'), element('div', { className: 'judge-timer' }, countdown, status), form);
+  let timer;
+  let localDeadline;
+  let connected = false;
+  let saving = false;
+  let edited = false;
+
+  form.oninput = () => { edited = true; };
+  form.onsubmit = event => { event.preventDefault(); save(true); };
+
+  function render() {
+    const remaining = timer?.endsAt ? Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000)) :
+      timer?.durationSeconds ?? 300;
+    const running = Boolean(timer?.endsAt && remaining);
+    const text = number(Math.floor(remaining / 60)) + ':' + number(remaining % 60);
+    const message = saving ? '正在同步…' : !connected ? '等待同步' :
+      running ? '計時中' : timer?.endsAt ? '時間到' : '待開始';
+    if (countdown.textContent !== text) countdown.textContent = text;
+    if (status.textContent !== message) status.textContent = message;
+    countdown.classList.toggle('is-finished', remaining === 0);
+    minutes.disabled = seconds.disabled = saveTime.disabled = start.disabled = !connected || saving || running;
+    start.textContent = timer?.endsAt && !running ? '開始下一輪' : '開始計時';
+    return section.hidden ? '' : title + ' ' + text;
+  }
+
+  function sync(next, sentAt) {
+    connected = Boolean(next);
+    if (!next || (timer && next.serverNow < timer.serverNow)) return;
+    if (!edited || next.endsAt > next.serverNow || !next.enabled) {
+      minutes.value = Math.floor(next.durationSeconds / 60);
+      seconds.value = next.durationSeconds % 60;
+      edited = false;
+    }
+    timer = next;
+    section.hidden = !next.enabled;
+    localDeadline = (sentAt + performance.now()) / 2 + next.endsAt - next.serverNow;
+  }
+
+  async function save(begin) {
+    if (!form.reportValidity()) return;
+    const durationSeconds = minutes.valueAsNumber * 60 + seconds.valueAsNumber;
+    if (durationSeconds < 1) {
+      notify('請設定至少 1 秒的計時長度。');
+      return;
+    }
+    saving = true;
+    render();
+    const sentAt = performance.now();
+    try {
+      const next = await api('judge-timer', token, { stage, durationSeconds, start: begin }, eventId);
+      edited = false;
+      sync(next, sentAt);
+      if (section.isConnected && !begin) notify('已儲存' + title + '計時長度');
+    } catch (error) {
+      if (section.isConnected) notify(error.message);
+    } finally {
+      saving = false;
+      if (section.isConnected) render();
+    }
+  }
+
+  return { section, render, sync };
+}
+
 function judgeQueueStatus(updateSupplements) {
   const eventId = config.event.id;
+  const token = judgeToken;
   const values = {};
-  const stages = Object.entries({ interview: '面試', audition: '試唱' }).map(([stage, title]) => {
+  const stages = Object.entries(timerStages).map(([stage, title]) => {
     const value = element('dd', { className: 'judge-queue-value', textContent: '—' });
     values[stage] = value;
     return element('div', { className: 'judge-queue-stage' }, element('dt', {}, title), value);
   });
   const notice = element('p', { className: 'judge-queue-notice' }, '載入中…');
+  const timers = Object.entries(timerStages).map(([stage, title]) => [stage, judgeTimer(stage, title, token, eventId)]);
+  const timerPanel = element('section', { id: 'judge-timer-panel', className: 'judge-timer-panel', hidden: true,
+    ariaLabel: '計時器' }, timers.map(([, timer]) => timer.section));
+  const timerButton = button('計時器', () => setTimerOpen(timerPanel.hidden), 'primary judge-timer-button');
+  timerButton.setAttribute('aria-controls', timerPanel.id);
+  timerButton.setAttribute('aria-expanded', 'false');
+  const floatingTimer = element('div', { className: 'judge-timer-floating', hidden: true }, timerButton, timerPanel);
+  floatingTimer.onkeydown = event => {
+    if (event.key !== 'Escape' || timerPanel.hidden) return;
+    setTimerOpen(false);
+    timerButton.focus();
+  };
   const strip = element('section', { className: 'judge-queue' },
     element('h2', {}, '目前叫號'),
     element('div', { className: 'judge-queue-content', ariaLive: 'polite' },
-      element('dl', { className: 'judge-queue-stages' }, stages), notice));
+      element('dl', { className: 'judge-queue-stages' }, stages), notice),
+    floatingTimer);
+
+  function setTimerOpen(open) {
+    timerPanel.hidden = !open;
+    timerButton.setAttribute('aria-expanded', String(open));
+  }
+
+  function renderTimers() {
+    const text = timers.map(([, timer]) => timer.render()).filter(Boolean).join(' · ');
+    floatingTimer.hidden = !text;
+    if (!text) setTimerOpen(false);
+    if (timerButton.textContent !== text) timerButton.textContent = text;
+  }
+
   function renderStage(stage, current, available) {
     const value = values[stage];
     const called = current != null;
@@ -207,18 +312,25 @@ function judgeQueueStatus(updateSupplements) {
     if (!strip.isConnected) return;
     let message = '';
     let queue;
+    const sentAt = performance.now();
     try {
-      queue = await api('judge-live', judgeToken, undefined, eventId);
+      queue = await api('judge-live', token, undefined, eventId);
     } catch (error) {
       message = error.status === 409 ? '場次已切換，請更新名單。' : '暫時無法取得目前叫號。';
     }
     if (!strip.isConnected) return;
+    for (const [stage, timer] of timers) timer.sync(queue?.timers?.[stage], sentAt);
+    renderTimers();
     renderStage('interview', queue?.interview.current, Boolean(queue));
     renderStage('audition', queue?.audition.current, Boolean(queue));
     if (queue) updateSupplements(queue.supplements);
     if (notice.textContent !== message) notice.textContent = message;
     setTimeout(refresh, 5000);
   }
+  const ticker = setInterval(() => {
+    if (strip.isConnected) renderTimers();
+    else clearInterval(ticker);
+  }, 250);
   queueMicrotask(refresh);
   return strip;
 }
@@ -332,24 +444,38 @@ function showReview(judge, person, goldenPerson) {
     return select;
   });
   const total = element('output', { className: 'summary' });
-  let goldenSelected = false;
-  const golden = button('★ Golden｜I Want Him!!', () => {
-    goldenSelected = !goldenSelected;
-    golden.setAttribute('aria-pressed', String(goldenSelected));
-    dirty = true;
+  const goldenWarning = element('p', { id: 'golden-warning' });
+  const golden = button('★ 送出 Golden', async () => {
+    if (!confirm('確定將本場唯一一票 Golden 給「' + person.name + '」？送出後無法撤回或修改。')) return;
+    golden.disabled = true;
+    try {
+      const { goldenApplicant } = await api('golden', judgeToken, { applicant: person.id });
+      judge.goldenApplicant = goldenApplicant;
+      renderGolden();
+      notify('Golden 已送出給「' + person.name + '」');
+    } catch (error) {
+      golden.disabled = false;
+      notify(error.message);
+    }
   }, 'golden-button');
-  golden.disabled = judge.goldenApplicant != null;
-  golden.setAttribute('aria-pressed', String(judge.goldenApplicant === person.id));
-  const goldenNote = judge.goldenApplicant === person.id ? '已將本場唯一一次 Golden 給這位應試者。' :
-    judge.goldenApplicant != null ? '本場 Golden 已用於 ' + (goldenPerson?.name ?? '另一位應試者') + '。' :
-    '每位考官限一次，儲存確認後無法更改。';
+  golden.setAttribute('aria-describedby', goldenWarning.id);
+  function renderGolden() {
+    const sent = judge.goldenApplicant != null;
+    golden.disabled = sent;
+    golden.textContent = sent ? '★ Golden 已送出' : '★ 送出 Golden';
+    goldenWarning.textContent = sent
+      ? '已將本場 Golden 送給「' + (judge.goldenApplicant === person.id ? person.name :
+        goldenPerson?.name ?? '另一位應試者') + '」，無法撤回或修改。'
+      : '每場每位考官只有一票，送出後無法撤回或修改。';
+  }
+  renderGolden();
+  const goldenPanel = element('section', { className: 'golden-panel', ariaLabel: 'Golden' },
+    goldenWarning, golden);
   const save = submit(person.review ? '更新評分' : '儲存評分');
   const form = formWith(async () => {
-    if (goldenSelected && !confirm('確定將唯一一次 Golden 給 ' + person.name + '？')) return;
     await api('review', judgeToken, {
       applicant: person.id, scores: scores.map(select => Number(select.value)),
       notes: [...pitches.map(pitch => pitch.value()), voice.value, ...comments.map(input => input.value.trim())],
-      golden: goldenSelected,
     });
     dirty = false;
     notify('評分已儲存');
@@ -357,7 +483,7 @@ function showReview(judge, person, goldenPerson) {
   }, element('div', { className: 'scores' }, scores.map((field, i) => label(config.items[i], field))),
   total, element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
   label(config.notes[2], voice), ...comments.map((field, i) => label(config.notes[i + 3], field)),
-  element('div', { className: 'stack' }, golden, element('small', {}, goldenNote)), save);
+  save);
   function updateTotal() {
     const ready = scores.every(field => field.validity.valid);
     total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +
@@ -367,14 +493,14 @@ function showReview(judge, person, goldenPerson) {
   updateTotal();
 
   showJudgeForm(judge, person, panel(element('h2', {}, '考官評分'),
-    element('p', { className: 'muted' }, '音域測試、自選曲、視譜、節奏感。每項 1–' + config.max + ' 分。'), form));
+    element('p', { className: 'muted' }, '音域測試、自選曲、視譜、節奏感。每項 1–' + config.max + ' 分。'), form), goldenPanel);
 }
 
 function readOnlySupplement(content) {
   return supplementSection(element('p', { className: 'supplement-content' }, content || '目前沒有現場補充資訊。'));
 }
 
-function showJudgeForm(judge, person, formPanel) {
+function showJudgeForm(judge, person, formPanel, goldenPanel) {
   const photo = photoSection(person, 'photos/' + person.id, judgeToken,
     { readOnly: judge.stage === 'interview' });
   const supplement = readOnlySupplement(person.supplement);
@@ -393,7 +519,7 @@ function showJudgeForm(judge, person, formPanel) {
   }
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
     heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(updateSupplements),
-    notice,
+    goldenPanel ?? '', notice,
     element('div', { className: 'columns' },
       element('div', {}, panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers, supplement))),
       formPanel));
@@ -825,8 +951,30 @@ function eventManagement({ events, activeEvent }) {
       config.staticDemo ? '新增場次會建立空白名單。' : '新增後，請切換到該場次，再匯入該場的應試名單。'), create)];
 }
 
+function judgeTimerSettings(stage, title, enabled, eventId) {
+  const status = element('span', { role: 'status', className: 'muted' });
+  const toggle = button(title + '計時器', async () => {
+    toggle.disabled = true;
+    try {
+      ({ enabled } = await api('judge-timer-settings', adminKey, { stage, enabled: !enabled }, eventId));
+      render();
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      toggle.disabled = false;
+    }
+  });
+  toggle.setAttribute('role', 'switch');
+  function render() {
+    toggle.setAttribute('aria-checked', String(enabled));
+    status.textContent = enabled ? '已開啟' : '已關閉';
+  }
+  render();
+  return element('div', { className: 'row' }, toggle, status);
+}
+
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
-  resultsUnlocked, admissions, questionnaireFields }, events) {
+  resultsUnlocked, admissions, questionnaireFields, timerSettings }, events) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
@@ -866,7 +1014,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       if (Number.isFinite(chartScore)) chartScores.push({ person, score: chartScore });
       exportRows.push([place, number(person.id), person.name,
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
-        person.total?.toFixed(2) ?? '—', person.reviews.filter(review => review.golden).length,
+        person.total?.toFixed(2) ?? '—', person.goldenCount,
         person.reviews.length + ' / ' + judgeCount]);
     }
     const linkedRows = exportRows.map(([rank, id, name, ...scores]) =>
@@ -927,7 +1075,11 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     ['queue', '現場叫號', queueControls(queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
       applicantRosterPanel(applicants)],
-    ['judges', '考官管理', judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
+    ['judges', '考官管理', panel(element('h2', {}, '考官計時器'),
+      element('p', { className: 'muted' }, '關閉會結束該組倒數，並在考官頁面隱藏該組計時器。'),
+      element('div', { className: 'stack' }, Object.entries(timerStages).map(([stage, title]) =>
+        judgeTimerSettings(stage, title, timerSettings[stage], eventId)))),
+      judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       config.staticDemo ? null : panel(devices)],
     ['events', '場次管理', ...eventManagement(events)],
   ]);

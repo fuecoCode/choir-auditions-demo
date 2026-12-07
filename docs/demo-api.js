@@ -98,6 +98,12 @@ async function demoFetch(url, options = {}) {
   };
   const supplements = state.questionnaireSupplements ?? {};
   const stages = ['interview', 'audition'];
+  const timers = Object.fromEntries(stages.map(stage => [stage, state.timers?.[stage] ?? {
+    enabled: stage !== 'interview' || state.interviewTimerEnabled !== false,
+    endsAt: stage === 'interview' ? state.interviewTimerEndsAt ?? 0 : 0,
+    durationSeconds: 300,
+  }]));
+  const timerStatus = (stage, now = Date.now()) => ({ ...timers[stage], serverNow: now });
   const queuePreviewLimit = 5;
   const stageQueue = stage => {
     const { current = null, revision = 0, calls = 0, completed = [], skipped = {}, undo = null } = state.queues[stage] ?? {};
@@ -161,6 +167,7 @@ async function demoFetch(url, options = {}) {
     const means = reviews.length ? seed.items.map((_, i) =>
       reviews.reduce((sum, review) => sum + review.scores[i], 0) / reviews.length) : null;
     return { id: person.id, name: person.name, queueNumber: queueNumber(person.id), cancelled: cancelled(person.id), reviews, means,
+      goldenCount: Object.values(state.goldenChoices ?? {}).filter(applicant => applicant === person.id).length,
       total: means?.reduce((sum, value) => sum + value, 0) ?? null };
   };
 
@@ -239,9 +246,17 @@ async function demoFetch(url, options = {}) {
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
   if (questionnaire || ['results', 'results-status', 'results-unlock', 'results-lock', 'queue', 'judge-slots', 'questionnaire-fields',
-    'queue-control', 'applicant-status', 'staff-check-in'].includes(route)) {
+    'queue-control', 'applicant-status', 'staff-check-in', 'judge-timer-settings'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (!eventMatches) return staleEvent();
+    if (route === 'judge-timer-settings' && options.method === 'POST') {
+      const { stage, enabled } = payload;
+      if (!stages.includes(stage) || typeof enabled !== 'boolean') return error('請提供計時器的開關狀態。');
+      timers[stage].enabled = enabled;
+      if (!enabled) timers[stage].endsAt = 0;
+      state.timers = timers;
+      return save({ enabled });
+    }
     if (route === 'queue-control' && options.method !== 'POST') return reply(queueStatus());
     if (route === 'staff-check-in' && options.method === 'POST') {
       const applicant = payload?.applicant;
@@ -321,6 +336,7 @@ async function demoFetch(url, options = {}) {
       const applicants = resultsUnlocked ? applicantsForEvent.map(summarize)
         : applicantsForEvent.map(({ id, name }) => ({ id, name, queueNumber: queueNumber(id), cancelled: cancelled(id) }));
       return reply({ judges, applicants, queues: queueStatus(), judgeCount, interviewCount, resultsUnlocked,
+        timerSettings: Object.fromEntries(stages.map(stage => [stage, timers[stage].enabled])),
         questionnaireFields: questionnaireFields(),
         ...(resultsUnlocked ? { admissions, interviewNotes: Object.values(state.interviewNotes ?? {})
           .sort((a, b) => a.applicant - b.applicant || a.judge - b.judge) } : {}) });
@@ -394,13 +410,29 @@ async function demoFetch(url, options = {}) {
     state.queues[stage] = queue;
     return save(queueStatus());
   }
-  if (route === 'judge-live' && !eventMatches) return staleEvent();
+  if (['judge-live', 'judge-timer', 'golden'].includes(route) && !eventMatches) return staleEvent();
   const judge = judges.find(person => {
     const key = judgeKey(person);
     return token === 'staff-judge-' + event.id + ':' + key || (original && token === 'staff-judge-' + key);
   });
   if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
-  if (route === 'judge-live' && options.method !== 'POST') return reply({ ...queueStatus(true), supplements });
+  if (route === 'judge-live' && options.method !== 'POST') {
+    const now = Date.now();
+    return reply({ ...queueStatus(true), supplements,
+      timers: Object.fromEntries(stages.map(stage => [stage, timerStatus(stage, now)])) });
+  }
+  if (route === 'judge-timer' && options.method === 'POST') {
+    const { stage, durationSeconds, start } = payload;
+    if (!stages.includes(stage) || typeof start !== 'boolean' || !Number.isInteger(durationSeconds) ||
+        durationSeconds < 1 || durationSeconds > 5999) return error('請設定 1 秒至 99 分 59 秒的計時長度。');
+    if (!timers[stage].enabled) return error('這組計時器已關閉。', 409);
+    const now = Date.now();
+    if (timers[stage].endsAt > now) return start ? reply(timerStatus(stage, now)) :
+      error('計時中，請等本輪結束再修改時間。', 409);
+    timers[stage] = { enabled: true, durationSeconds, endsAt: start ? now + durationSeconds * 1000 : 0 };
+    state.timers = timers;
+    return save(timerStatus(stage, now));
+  }
   const interview = judge.stage === 'interview';
   if (route === 'roster') return reply({
     judge: { ...judge, goldenApplicant: interview ? null : state.goldenChoices?.[judge.id] ?? null },
@@ -412,7 +444,7 @@ async function demoFetch(url, options = {}) {
         review: interview ? (note ? { note } : null) : state.reviews[key] ?? null };
     }),
   });
-  if (['review', 'interview-note'].includes(route)) {
+  if (['review', 'interview-note', 'golden'].includes(route) && options.method === 'POST') {
     if (interview !== (route === 'interview-note')) return error('此考官類型無法提交這項紀錄。', 403);
     if (!applicantsForEvent.some(person => person.id === payload?.applicant)) return error('找不到應試者。', 404);
   }
@@ -425,13 +457,14 @@ async function demoFetch(url, options = {}) {
     };
     return save({ ok: true });
   }
-  if (route === 'review') {
-    if (payload.golden) {
-      state.goldenChoices ??= {};
-      const existing = state.goldenChoices[judge.id];
-      if (existing != null && existing !== payload.applicant) return error('你已使用這場的 Golden 機會。', 409);
-      state.goldenChoices[judge.id] = payload.applicant;
-    }
+  if (options.method === 'POST' && (route === 'golden' || (route === 'review' && payload.golden))) {
+    state.goldenChoices ??= {};
+    const existing = state.goldenChoices[judge.id];
+    if (existing != null && existing !== payload.applicant) return error('你已送出本場的 Golden，無法更改。', 409);
+    state.goldenChoices[judge.id] = payload.applicant;
+    if (route === 'golden') return save({ goldenApplicant: payload.applicant });
+  }
+  if (route === 'review' && options.method === 'POST') {
     state.reviews[payload.applicant + ':' + judge.id] = {
       scores: payload.scores, notes: payload.notes, updated: updatedAt(),
     };

@@ -26,6 +26,8 @@ MAX_PHOTO_BYTES = 2_000_000
 MAX_SUPPLEMENT_LENGTH = 2000
 QUEUE_STAGES = ('interview', 'audition')
 QUEUE_PREVIEW_LIMIT = 5
+DEFAULT_TIMER_SECONDS = 5 * 60
+MAX_TIMER_SECONDS = 99 * 60 + 59
 LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
@@ -197,8 +199,9 @@ def store_roster(db, source):
         for number, name, answers in roster:
             previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
             reviewed = db.execute('SELECT 1 FROM reviews WHERE applicant=? '
-                                  'UNION ALL SELECT 1 FROM interview_notes WHERE applicant=? LIMIT 1',
-                                  (number, number)).fetchone()
+                                  'UNION ALL SELECT 1 FROM interview_notes WHERE applicant=? '
+                                  'UNION ALL SELECT 1 FROM golden_votes WHERE applicant=? LIMIT 1',
+                                  (number, number, number)).fetchone()
             photographed = db.execute('SELECT 1 FROM applicant_photos WHERE applicant=? '
                                       'UNION ALL SELECT 1 FROM applicant_submitted_photos WHERE applicant=?',
                                       (number, number)).fetchone()
@@ -356,12 +359,42 @@ def initialize(db):
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id), voice TEXT NOT NULL
     );
     """)
-    initialize_supplements(db)
+    initialize_event_tables(db)
 
 
-def initialize_supplements(db):
+def initialize_event_tables(db):
     db.execute('CREATE TABLE IF NOT EXISTS questionnaire_supplements ('
                'applicant INTEGER PRIMARY KEY REFERENCES applicants(id), content TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS interview_timer ('
+               'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), ends_at BIGINT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS interview_timer_settings ('
+               'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), enabled INTEGER NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS judge_timers ('
+               'stage TEXT PRIMARY KEY, enabled INTEGER NOT NULL, duration_seconds INTEGER NOT NULL, '
+               'ends_at BIGINT NOT NULL)')
+    db.execute("INSERT INTO judge_timers VALUES ('interview', "
+               'COALESCE((SELECT enabled FROM interview_timer_settings WHERE singleton=1), 1), ?, '
+               'COALESCE((SELECT ends_at FROM interview_timer WHERE singleton=1), 0)) '
+               'ON CONFLICT(stage) DO NOTHING', (DEFAULT_TIMER_SECONDS,))
+    db.execute("INSERT INTO judge_timers VALUES ('audition', 1, ?, 0) ON CONFLICT(stage) DO NOTHING",
+               (DEFAULT_TIMER_SECONDS,))
+    db.execute('CREATE TABLE IF NOT EXISTS golden_votes ('
+               'judge INTEGER PRIMARY KEY REFERENCES judges(id), applicant INTEGER NOT NULL REFERENCES applicants(id))')
+    db.execute('INSERT INTO golden_votes (judge, applicant) SELECT judge, applicant FROM golden_choices '
+               'WHERE 1=1 ON CONFLICT(judge) DO NOTHING')
+
+
+def record_golden_vote(db, judge, applicant):
+    db.execute('INSERT INTO golden_votes (judge, applicant) VALUES (?, ?) ON CONFLICT(judge) DO NOTHING',
+               (judge, applicant))
+    selected = db.execute('SELECT applicant FROM golden_votes WHERE judge=?', (judge,)).fetchone()
+    if selected['applicant'] != applicant:
+        raise RequestError('你已送出本場的 Golden，無法更改。', 409)
+
+
+def judge_timer_status(row, now):
+    return {'endsAt': row['ends_at'], 'serverNow': now, 'enabled': bool(row['enabled']),
+            'durationSeconds': row['duration_seconds']}
 
 
 def questionnaire_supplement(db, applicant):
@@ -581,7 +614,7 @@ class EventDatabases:
         db.execute('CREATE TABLE settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
         db.execute('INSERT INTO settings VALUES (?, ?)', (self.score_max, self.initial_judges))
 
-    def upgrade_supplements(self, catalog):
+    def upgrade_event_tables(self, catalog):
         records = list(catalog.execute('SELECT id FROM audition_events WHERE id<>?', (FIRST_EVENT,)))
         for record in records:
             event_id = record['id']
@@ -589,11 +622,11 @@ class EventDatabases:
                 raise sqlite3.OperationalError('Invalid event ID')
             if self.sqlite_path is None:
                 catalog.execute(f'SET LOCAL search_path TO {BASE_SCHEMA}_{event_id}')
-                initialize_supplements(catalog)
+                initialize_event_tables(catalog)
                 catalog.execute(f'SET LOCAL search_path TO {BASE_SCHEMA}')
             else:
                 with closing(connect(self.sqlite_event_path(event_id))) as db, db:
-                    initialize_supplements(db)
+                    initialize_event_tables(db)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -763,7 +796,7 @@ class Handler(BaseHTTPRequestHandler):
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
         if questionnaire or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
-                         '/api/judge-slots', '/api/questionnaire-fields',
+                         '/api/judge-slots', '/api/questionnaire-fields', '/api/judge-timer-settings',
                          '/api/applicant-status', '/api/staff-check-in', '/api/queue-control'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
@@ -779,6 +812,15 @@ class Handler(BaseHTTPRequestHandler):
                         'supplement': questionnaire_supplement(db, person['id'])}
             if route == ('POST', '/api/questionnaire-fields'):
                 return self.update_questionnaire_fields(db, body.get('visibility'))
+            if route == ('POST', '/api/judge-timer-settings'):
+                stage, enabled = body.get('stage'), body.get('enabled')
+                if stage not in QUEUE_STAGES or type(enabled) is not bool:
+                    raise RequestError('請提供計時器的開關狀態。')
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.execute('UPDATE judge_timers SET enabled=?, ends_at=CASE WHEN ? THEN ends_at ELSE 0 END '
+                               'WHERE stage=?', (int(enabled), enabled, stage))
+                return {'enabled': enabled}
             if route == ('POST', '/api/import'):
                 self.verify_operations_password(body.get('password'))
                 csv_text = body.get('csv')
@@ -834,10 +876,11 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('操作有誤。', 400)
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
         if not photo_path and route not in (
-            ('GET', '/api/roster'), ('GET', '/api/judge-live'), ('POST', '/api/review'), ('POST', '/api/interview-note')
+            ('GET', '/api/roster'), ('GET', '/api/judge-live'), ('POST', '/api/judge-timer'),
+            ('POST', '/api/review'), ('POST', '/api/interview-note'), ('POST', '/api/golden')
         ):
             raise RequestError('找不到頁面。', 404)
-        if route == ('GET', '/api/judge-live'):
+        if self.path in ('/api/judge-live', '/api/judge-timer', '/api/golden'):
             self.check_event_header()
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
         if not judge or not token.startswith('staff:'):
@@ -845,7 +888,31 @@ class Handler(BaseHTTPRequestHandler):
         interview = judge_slot(judge)['stage'] == 'interview'
         if route == ('GET', '/api/judge-live'):
             db.execute('BEGIN')
-            return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db)}
+            now = time.time_ns() // 1_000_000
+            return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db),
+                    'timers': {row['stage']: judge_timer_status(row, now)
+                               for row in db.execute('SELECT * FROM judge_timers')}}
+        if route == ('POST', '/api/judge-timer'):
+            stage, duration, start = (body.get(key) for key in ('stage', 'durationSeconds', 'start'))
+            if stage not in QUEUE_STAGES or type(start) is not bool or type(duration) is not int or not (
+                1 <= duration <= MAX_TIMER_SECONDS
+            ):
+                raise RequestError('請設定 1 秒至 99 分 59 秒的計時長度。')
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('SELECT 1 FROM judges WHERE token=?', (token,)).fetchone():
+                    raise RequestError('請先選擇考官編號及填寫姓名。', 401)
+                timer = db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone()
+                if not timer['enabled']:
+                    raise RequestError('這組計時器已關閉。', 409)
+                now = time.time_ns() // 1_000_000
+                if timer['ends_at'] > now:
+                    if not start:
+                        raise RequestError('計時中，請等本輪結束再修改時間。', 409)
+                    return judge_timer_status(timer, now)
+                db.execute('UPDATE judge_timers SET duration_seconds=?, ends_at=? WHERE stage=?',
+                           (duration, now + duration * 1000 if start else 0, stage))
+                return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone(), now)
         if photo_path:
             if interview and self.command != 'GET':
                 raise RequestError('面談考官只能查看應試者照片。', 403)
@@ -863,7 +930,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
                            for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
-                golden = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
+                golden = db.execute('SELECT applicant FROM golden_votes WHERE judge=?', (judge['id'],)).fetchone()
             visibility = questionnaire_visibility(db)
             supplements = questionnaire_supplements(db)
             for applicant in roster:
@@ -882,6 +949,15 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('找不到應試者。', 404)
         if interview:
             return self.save_interview_note(db, applicant, token, body.get('note'))
+        if route == ('POST', '/api/golden'):
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('SELECT 1 FROM judges WHERE id=? AND token=?', (judge['id'], token)).fetchone():
+                    raise RequestError('考官裝置已變更，請重新進入。', 401)
+                if not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
+                    raise RequestError('應試者已移除，請更新名單。', 404)
+                record_golden_vote(db, judge['id'], applicant)
+            return {'goldenApplicant': applicant}
         if not isinstance(scores, list) or len(scores) != len(ITEMS) or any(
             type(score) is not int or not 1 <= score <= self.server.score_max for score in scores
         ):
@@ -905,11 +981,7 @@ class Handler(BaseHTTPRequestHandler):
             if not cursor.rowcount:
                 raise RequestError('考官裝置已變更，請重新進入。', 401)
             if golden:
-                db.execute('INSERT INTO golden_choices(judge, applicant) VALUES (?, ?) ON CONFLICT(judge) DO NOTHING',
-                           (judge['id'], applicant))
-                selected = db.execute('SELECT applicant FROM golden_choices WHERE judge=?', (judge['id'],)).fetchone()
-                if selected['applicant'] != applicant:
-                    raise RequestError('你已使用這場的 Golden 機會。請更新名單後再儲存評分。', 409)
+                record_golden_vote(db, judge['id'], applicant)
         return {'ok': True}
 
     def save_interview_note(self, db, applicant, token, note):
@@ -1200,6 +1272,8 @@ class Handler(BaseHTTPRequestHandler):
         judges = [judge_slot(row) for row in db.execute(
             "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
+                  'timerSettings': {row['stage']: bool(row['enabled'])
+                                    for row in db.execute('SELECT stage, enabled FROM judge_timers')},
                   'questionnaireFields': questionnaire_fields(db, questionnaire_visibility(db)),
                   'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked}
         roster = applicant_roster(db)
@@ -1212,7 +1286,7 @@ class Handler(BaseHTTPRequestHandler):
         reviews = {}
         for row in db.execute(
             'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '
-            'LEFT JOIN golden_choices g ON g.judge=r.judge AND g.applicant=r.applicant ORDER BY r.judge'
+            'LEFT JOIN golden_votes g ON g.judge=r.judge AND g.applicant=r.applicant ORDER BY r.judge'
         ):
             review = dict(row)
             review['golden'] = bool(review['golden'])
@@ -1220,12 +1294,15 @@ class Handler(BaseHTTPRequestHandler):
             review['notes'] = json.loads(review['notes'])
             reviews.setdefault(row['applicant'], []).append(review)
         applicants = []
+        golden_counts = {row['applicant']: row['votes'] for row in db.execute(
+            'SELECT applicant, COUNT(*) AS votes FROM golden_votes GROUP BY applicant')}
         for row in roster:
             entries = reviews.get(row['id'], [])
             means = [sum(entry['scores'][i] for entry in entries) / len(entries)
                      for i in range(len(ITEMS))] if entries else None
             total = sum(sum(entry['scores']) for entry in entries) / len(entries) if entries else None
-            applicants.append(dict(row) | {'reviews': entries, 'means': means, 'total': total})
+            applicants.append(dict(row) | {'reviews': entries, 'means': means, 'total': total,
+                                           'goldenCount': golden_counts.get(row['id'], 0)})
         return {**result, 'applicants': applicants, 'admissions': admission_list(db)}
 
 
@@ -1294,6 +1371,7 @@ def main():
             database_stage = '初始化資料庫結構與場次設定'
             if not database_url:
                 initialize(db)
+                db.commit()
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 if database_url:
@@ -1311,7 +1389,7 @@ def main():
                     db.execute('INSERT INTO settings VALUES (?, ?)',
                                (args.score_max, args.judges or (3 if args.demo else 0)))
                 initialize_event_catalog(db)
-                events.upgrade_supplements(db)
+                events.upgrade_event_tables(db)
             if not config and args.demo:
                 store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
     except sqlite3.Error as exc:

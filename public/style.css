@@ -70,6 +70,18 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .judge-queue-value.is-called { color: var(--green); font-size: clamp(1.35rem, 4vw, 1.75rem); font-weight: 750; }
 .judge-queue-notice { margin: .4rem 0 0; color: var(--muted); font-size: .85rem; }
 .judge-queue-notice:empty { display: none; }
+.judge-timer-floating { position: fixed; z-index: 5; inset-inline-end: max(1rem, env(safe-area-inset-right)); inset-block-end: max(1rem, env(safe-area-inset-bottom)); display: grid; justify-items: end; gap: .5rem; }
+.judge-timer-floating[hidden] { display: none; }
+.judge-timer-floating:focus-within { z-index: 6; }
+.judge-timer-panel { grid-row: 1; width: min(20rem, calc(100vw - 2rem)); max-height: calc(100dvh - 5rem); overflow: auto; padding: .9rem 1rem; background: white; border: 1px solid var(--line); border-radius: .9rem; box-shadow: 0 .3rem 1.2rem #0002; }
+.judge-timer-button { border-radius: 2rem; box-shadow: 0 .25rem .8rem #0003; font-variant-numeric: tabular-nums; }
+.judge-timer { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .7rem; margin-top: .4rem; }
+.judge-timer-value { color: var(--green); font-size: 1.75rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.judge-timer-value.is-finished { color: #a32f27; }
+.judge-timer-section:not([hidden]) ~ .judge-timer-section { border-top: 1px solid var(--line); margin-top: .85rem; padding-top: .85rem; }
+.judge-timer-form { display: grid; gap: .5rem; }
+.judge-timer-form input { min-height: 2.25rem; }
+body[data-workspace="judge"]:has(.judge-timer-floating:not([hidden])) main { padding-bottom: 5.5rem; }
 @media (max-width: 440px) {
   .judge-queue { grid-template-columns: minmax(0, 1fr); gap: .45rem; padding: .7rem; }
 }
@@ -152,8 +164,9 @@ main > nav + #app { margin-top: 1.25rem; }
 .admin-nav button { border-color: var(--line); }
 .confirmation { display: flex; align-items: center; gap: .55rem; }
 .confirmation input { width: 1.15rem; min-height: 1.15rem; accent-color: var(--green); }
-.golden-button { color: #704800; background: #fff5d7; border-color: #d8ad56; }
-.golden-button[aria-pressed="true"] { color: #fff; background: #815200; border-color: #815200; opacity: 1; }
+.golden-panel { max-width: 36rem; margin: 1rem 0; padding: 1rem; border: 1px solid #d8ad56; border-radius: 1rem; background: #fff5d7; color: #5a3900; }
+.golden-panel p { margin: 0 0 .6rem; font-weight: 650; }
+.golden-button { width: 100%; min-height: 3rem; color: white; background: #815200; border-color: #815200; font-size: 1.1rem; }
 .golden-button:disabled { cursor: default; }
 .total-chart { margin: 1rem 0; padding: 1rem; background: #f4f7f4; border-radius: .75rem; }
 .total-chart h3 { margin: 0; }
