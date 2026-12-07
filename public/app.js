@@ -102,11 +102,14 @@ async function show() {
         if (request === viewRequest) showStaffQuestionnaire(person);
         return;
       }
+      const sentAt = performance.now();
       const [result, events] = await Promise.all([api('results', adminKey), api('events', adminKey)]);
       if (request === viewRequest) {
         if (events.activeEvent !== config.event.id) throw new Error('目前場次已切換，請重試。');
-        showResults(result, events);
-        watchResultsStatus(request, result.resultsUnlocked, events.activeEvent);
+        const timers = staffTimers();
+        showResults(result, events, timers.section);
+        timers.sync(result.timers, sentAt);
+        watchResultsStatus(request, result.resultsUnlocked, events.activeEvent, timers.sync);
       }
     } else {
       if (!judgeToken) return showJoin();
@@ -289,6 +292,20 @@ function judgeLabel(judge) {
 
 const timerStages = { interview: '面試', audition: '試唱' };
 
+function timerClock(timer, localDeadline) {
+  const paused = Boolean(timer?.pausedMs);
+  const remaining = paused ? Math.ceil(timer.pausedMs / 1000) :
+    timer?.endsAt ? Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000)) : timer?.durationSeconds ?? 300;
+  const running = Boolean(timer?.endsAt && remaining);
+  const text = number(Math.floor(remaining / 60)) + ':' + number(remaining % 60);
+  const status = paused ? '已暫停' : running ? '計時中' : timer?.endsAt ? '時間到' : '待開始';
+  return { paused, remaining, running, text, status };
+}
+
+function localTimerDeadline(timer, sentAt) {
+  return (sentAt + performance.now()) / 2 + timer.endsAt - timer.serverNow;
+}
+
 function judgeTimer(stage, title, token, eventId) {
   const countdown = element('span', { className: 'judge-timer-value', role: 'timer',
     ariaLabel: title + '剩餘時間', textContent: '05:00' });
@@ -317,13 +334,8 @@ function judgeTimer(stage, title, token, eventId) {
   form.onsubmit = event => { event.preventDefault(); saveTimeSetting('start'); };
 
   function render() {
-    const paused = Boolean(timer?.pausedMs);
-    const remaining = paused ? Math.ceil(timer.pausedMs / 1000) :
-      timer?.endsAt ? Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000)) : timer?.durationSeconds ?? 300;
-    const running = Boolean(timer?.endsAt && remaining);
-    const text = number(Math.floor(remaining / 60)) + ':' + number(remaining % 60);
-    const message = saving ? '正在同步…' : !connected ? '等待同步' :
-      paused ? '已暫停' : running ? '計時中' : timer?.endsAt ? '時間到' : '待開始';
+    const { paused, remaining, running, text, status: clockStatus } = timerClock(timer, localDeadline);
+    const message = saving ? '正在同步…' : !connected ? '等待同步' : clockStatus;
     if (countdown.textContent !== text) countdown.textContent = text;
     if (status.textContent !== message) status.textContent = message;
     const canControl = timer?.canControl !== false;
@@ -352,7 +364,7 @@ function judgeTimer(stage, title, token, eventId) {
     }
     timer = next;
     section.hidden = !next.enabled;
-    localDeadline = (sentAt + performance.now()) / 2 + next.endsAt - next.serverNow;
+    localDeadline = localTimerDeadline(next, sentAt);
   }
 
   function saveTimeSetting(action) {
@@ -846,18 +858,64 @@ function adminSections(sections, onActivate) {
   return [nav, pages];
 }
 
-function watchResultsStatus(request, unlocked, eventId) {
+function staffTimers() {
+  const cards = Object.entries(timerStages).map(([stage, title]) => {
+    const countdown = element('span', { className: 'judge-timer-value', role: 'timer',
+      ariaLabel: title + '剩餘時間', textContent: '—' });
+    const status = element('small', { role: 'status' }, '等待同步');
+    const card = element('div', { className: 'staff-timer-card' },
+      element('h3', {}, title), element('div', { className: 'judge-timer' }, countdown, status));
+    return { stage, card, countdown, status, timer: null, localDeadline: 0 };
+  });
+  const section = element('section', { className: 'staff-timers', ariaLabel: '現場計時器' },
+    element('h2', {}, '現場計時器'),
+    element('div', { className: 'range' }, cards.map(({ card }) => card)));
+  let connected = false;
+
+  function render() {
+    for (const { countdown, status, timer, localDeadline } of cards) {
+      const clock = timerClock(timer, localDeadline);
+      const text = timer?.enabled ? clock.text : '—';
+      const label = !connected || !timer ? '等待同步' : timer.enabled ? clock.status : '已關閉';
+      if (countdown.textContent !== text) countdown.textContent = text;
+      if (status.textContent !== label) status.textContent = label;
+      countdown.classList.toggle('is-finished', Boolean(timer?.enabled && clock.remaining === 0));
+    }
+  }
+
+  const ticker = setInterval(() => {
+    if (section.isConnected) render();
+    else clearInterval(ticker);
+  }, 250);
+
+  function sync(timers, sentAt) {
+    connected = Boolean(timers);
+    if (timers) {
+      for (const card of cards) {
+        card.timer = timers[card.stage];
+        if (card.timer) card.localDeadline = localTimerDeadline(card.timer, sentAt);
+      }
+    }
+    render();
+  }
+  return { section, sync };
+}
+
+function watchResultsStatus(request, unlocked, eventId, syncTimers) {
   resultsStatusTimer = setTimeout(async () => {
     if (request !== viewRequest) return;
+    const sentAt = performance.now();
     try {
       const status = await api('results-status', adminKey, undefined, eventId);
       if (request !== viewRequest) return;
       if (status.resultsUnlocked !== unlocked) return show();
+      syncTimers(status.timers, sentAt);
     } catch (error) {
       if (request !== viewRequest) return;
       if (error.status === 401 || error.status === 409) return show();
+      syncTimers();
     }
-    watchResultsStatus(request, unlocked, eventId);
+    watchResultsStatus(request, unlocked, eventId, syncTimers);
   }, 5000);
 }
 
@@ -1151,7 +1209,7 @@ function judgeTimerSettings(stage, title, enabled, eventId) {
 }
 
 function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
-  resultsUnlocked, admissions, questionnaireFields, timerSettings }, events) {
+  resultsUnlocked, admissions, questionnaireFields, timerSettings }, events, timerSection) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const isComplete = person => judgeCount > 0 && person.reviews.length === judgeCount;
   const completed = applicants.filter(isComplete).length;
@@ -1277,7 +1335,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
         }
       }) : null,
       button('退出管理', clearStaffSession, 'right')),
-    ...sections);
+    timerSection, ...sections);
 }
 
 if (workspace === 'admin') window.addEventListener('hashchange', () => { if (access) show(); });

@@ -408,12 +408,18 @@ def record_golden_vote(db, judge, applicant):
         raise RequestError('你已送出本場的 Golden，無法更改。', 409)
 
 
-def judge_timer_status(row, now, judge_id):
+def judge_timer_status(row, now, judge_id=None):
     owner = row['owner_judge']
     return {'endsAt': row['ends_at'], 'serverNow': now, 'enabled': bool(row['enabled']),
             'durationSeconds': row['duration_seconds'], 'pausedMs': row['paused_ms'],
             'ownerNumber': owner - JUDGE_OFFSETS[row['stage']] if owner is not None else None,
-            'canControl': owner is None or owner == judge_id}
+            'canControl': judge_id is not None and (owner is None or owner == judge_id)}
+
+
+def staff_timer_status(db):
+    rows = db.execute('SELECT * FROM judge_timers').fetchall()
+    now = time.time_ns() // 1_000_000
+    return {row['stage']: judge_timer_status(row, now) for row in rows}
 
 
 def questionnaire_supplement(db, applicant):
@@ -879,7 +885,7 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.results_lock:
                     unlocked = self.event['id'] in self.server.unlocked_results
                     if route == ('GET', '/api/results-status'):
-                        return {'resultsUnlocked': unlocked}
+                        return {'resultsUnlocked': unlocked, 'timers': staff_timer_status(db)}
                     if route == ('GET', '/api/results'):
                         return self.results(db, unlocked)
                     if route == ('POST', '/api/results'):
@@ -1345,9 +1351,9 @@ class Handler(BaseHTTPRequestHandler):
         db.execute('BEGIN')
         judges = [judge_slot(row) for row in db.execute(
             "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
+        timers = staff_timer_status(db)
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
-                  'timerSettings': {row['stage']: bool(row['enabled'])
-                                    for row in db.execute('SELECT stage, enabled FROM judge_timers')},
+                  'timerSettings': {stage: timer['enabled'] for stage, timer in timers.items()}, 'timers': timers,
                   'questionnaireFields': questionnaire_fields(db, questionnaire_visibility(db)),
                   'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked}
         roster = applicant_roster(db)

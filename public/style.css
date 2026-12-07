@@ -80,6 +80,10 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .judge-timer { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .7rem; margin-top: .4rem; }
 .judge-timer-value { color: var(--green); font-size: 1.75rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .judge-timer-value.is-finished { color: #a32f27; }
+.staff-timers { margin-block: 1rem; max-width: 36rem; }
+.staff-timers h2 { margin-bottom: .5rem; font-size: 1rem; }
+.staff-timer-card { padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .75rem; background: white; }
+.staff-timer-card h3 { margin: 0; font-size: .9rem; }
 .judge-timer-form { display: grid; gap: .5rem; }
 .judge-timer-actions { margin-block: .45rem .75rem; }
 .judge-timer-form input { min-height: 2.25rem; }
