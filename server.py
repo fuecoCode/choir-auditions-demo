@@ -832,12 +832,8 @@ class Handler(BaseHTTPRequestHandler):
             if questionnaire and self.command == 'GET':
                 if questionnaire[2]:
                     return self.photo(db, int(questionnaire[1]), token, body)
-                person = db.execute('SELECT id, name, answers FROM applicants WHERE id=?',
-                                    (int(questionnaire[1]),)).fetchone()
-                if not person:
-                    raise RequestError('找不到這位應試者。', 404)
-                return {**visible_questionnaire(person, questionnaire_visibility(db)),
-                        'supplement': questionnaire_supplement(db, person['id'])}
+                with self.server.results_lock:
+                    return self.staff_questionnaire(db, int(questionnaire[1]))
             if route == ('POST', '/api/questionnaire-fields'):
                 return self.update_questionnaire_fields(db, body.get('visibility'))
             if route == ('POST', '/api/judge-timer-settings'):
@@ -1347,10 +1343,50 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('INSERT INTO admissions(applicant, voice) VALUES (?, ?)', (int(number), voice))
         return {'admissions': admissions}
 
+    def result_judges(self, db):
+        return [judge_slot(row) for row in db.execute(
+            "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
+
+    def result_records(self, db, applicant=None):
+        parameters = () if applicant is None else (applicant,)
+        notes_where = '' if applicant is None else 'WHERE n.applicant=? '
+        reviews_where = '' if applicant is None else 'WHERE r.applicant=? '
+        notes = [dict(row) for row in db.execute(
+            'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
+            f'FROM interview_notes n {notes_where}ORDER BY n.applicant, n.judge',
+            (JUDGE_OFFSETS['interview'], *parameters))]
+        reviews = {}
+        for row in db.execute(
+            'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '
+            'LEFT JOIN golden_votes g ON g.judge=r.judge AND g.applicant=r.applicant '
+            f'{reviews_where}ORDER BY r.judge', parameters
+        ):
+            review = dict(row)
+            review['golden'] = bool(review['golden'])
+            review['scores'] = json.loads(review['scores'])
+            review['notes'] = json.loads(review['notes'])
+            reviews.setdefault(row['applicant'], []).append(review)
+        votes_where = '' if applicant is None else 'WHERE applicant=? '
+        golden_counts = {row['applicant']: row['votes'] for row in db.execute(
+            f'SELECT applicant, COUNT(*) AS votes FROM golden_votes {votes_where}GROUP BY applicant', parameters)}
+        return notes, reviews, golden_counts
+
+    def staff_questionnaire(self, db, applicant):
+        db.execute('BEGIN')
+        person = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
+        if not person:
+            raise RequestError('找不到這位應試者。', 404)
+        result = {**visible_questionnaire(person, questionnaire_visibility(db)),
+                  'supplement': questionnaire_supplement(db, applicant)}
+        if self.event['id'] in self.server.unlocked_results:
+            notes, reviews, golden_counts = self.result_records(db, applicant)
+            result['results'] = {'judges': self.result_judges(db), 'interviewNotes': notes,
+                                 'reviews': reviews.get(applicant, []), 'goldenCount': golden_counts.get(applicant, 0)}
+        return result
+
     def results(self, db, unlocked):
         db.execute('BEGIN')
-        judges = [judge_slot(row) for row in db.execute(
-            "SELECT id, name, token LIKE 'released:%' AS released FROM judges ORDER BY id")]
+        judges = self.result_judges(db)
         timers = staff_timer_status(db)
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
                   'timerSettings': {stage: timer['enabled'] for stage, timer in timers.items()}, 'timers': timers,
@@ -1359,23 +1395,8 @@ class Handler(BaseHTTPRequestHandler):
         roster = applicant_roster(db)
         if not unlocked:
             return {**result, 'applicants': roster}
-        result['interviewNotes'] = [dict(row) for row in db.execute(
-            'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
-            'FROM interview_notes n ORDER BY n.applicant, n.judge',
-            (JUDGE_OFFSETS['interview'],))]
-        reviews = {}
-        for row in db.execute(
-            'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '
-            'LEFT JOIN golden_votes g ON g.judge=r.judge AND g.applicant=r.applicant ORDER BY r.judge'
-        ):
-            review = dict(row)
-            review['golden'] = bool(review['golden'])
-            review['scores'] = json.loads(review['scores'])
-            review['notes'] = json.loads(review['notes'])
-            reviews.setdefault(row['applicant'], []).append(review)
+        result['interviewNotes'], reviews, golden_counts = self.result_records(db)
         applicants = []
-        golden_counts = {row['applicant']: row['votes'] for row in db.execute(
-            'SELECT applicant, COUNT(*) AS votes FROM golden_votes GROUP BY applicant')}
         for row in roster:
             entries = reviews.get(row['id'], [])
             means = [sum(entry['scores'][i] for entry in entries) / len(entries)

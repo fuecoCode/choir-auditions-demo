@@ -16,6 +16,7 @@ let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
 let dirty = false;
 let noticeTimer;
 let viewRequest = 0;
+let scoreExclusions = null;
 
 function element(tag, properties = {}, ...children) {
   const node = document.createElement(tag);
@@ -99,7 +100,10 @@ async function show() {
     if (workspace === 'admin') {
       if (questionnaire) {
         const person = await api('staff-questionnaire/' + questionnaire[1], adminKey);
-        if (request === viewRequest) showStaffQuestionnaire(person);
+        if (request === viewRequest) {
+          showStaffQuestionnaire(person);
+          watchResultsStatus(request, Boolean(person.results), config.event.id);
+        }
         return;
       }
       const sentAt = performance.now();
@@ -151,9 +155,35 @@ function showStaffQuestionnaire(person) {
     { readOnly: true, eventId: config.event.id });
   app.replaceChildren(element('a', { href: '#', className: 'action-link' }, '返回招生管理'), title,
     element('p', { className: 'muted' }, config.event.name),
-    panel(photo), panel(element('h2', {}, '問卷回答'),
+    panel(photo), ...(person.results ? staffQuestionnaireResults(person) : []),
+    panel(element('h2', {}, '問卷回答'),
       renderQuestionnaire(person.answers, readOnlySupplement(person.supplement))));
   title.focus();
+}
+
+function staffQuestionnaireResults(person) {
+  const { judges, interviewNotes, reviews, goldenCount } = person.results;
+  const auditionJudges = judges.filter(judge => judge.stage === 'audition');
+  const interviewNames = new Map(judges.filter(judge => judge.stage === 'interview')
+    .map(judge => [judge.id, judge.name]));
+  const exclusions = currentScoreExclusions();
+  const scores = scoresForResults({ reviews }, exclusions.judges, exclusions.lowest, exclusions.highest);
+  const formatScore = score => score?.toFixed(2) ?? '—';
+  const summary = panel(element('h2', {}, '試唱評分結果'),
+    element('p', {}, '已評考官 ' + reviews.length + '／' + auditionJudges.length +
+      ' · 計分份數 ' + scores.countedReviews + ' · Golden 票數 ' + goldenCount),
+    exclusions.judges.size || exclusions.lowest || exclusions.highest
+      ? element('p', { className: 'muted' }, '已套用評分總表的剔除設定。') : null,
+    reviews.length ? dataTable([...config.items, '綜合分數'],
+      [[...config.items.map((_, i) => formatScore(scores.means?.[i])), formatScore(scores.total)]])
+      : element('p', {}, '尚未收到試唱評分。'));
+  const notes = panel(element('h2', {}, '面談紀錄'),
+    interviewNotes.length ? dataTable(['考官', '面談內容', '更新時間（UTC）'],
+      interviewNotes.map(({ judge, note, updated }) => [
+        number(judge) + ' 號 · ' + (interviewNames.get(judge) ?? ''), note, updated,
+      ]), ['面談內容']) : element('p', {}, '尚未收到面談紀錄。'));
+  const { detail } = judgeReviewDetails(auditionJudges, [{ ...person, reviews }]);
+  return [notes, summary, detail];
 }
 
 function clearStaffSession() {
@@ -163,6 +193,7 @@ function clearStaffSession() {
   staffPassword = '';
   staffNav.hidden = true;
   adminKey = '';
+  scoreExclusions = null;
   sessionStorage.removeItem(passwordStorageKey);
   clearTimeout(resultsStatusTimer);
   showStaffLogin();
@@ -689,13 +720,13 @@ function showStaffLogin() {
   app.replaceChildren(element('h1', {}, title + '登入'), card);
 }
 
-function dataTable(headers, rows, wrapColumns = []) {
+function dataTable(headers, rows, wrapColumns = [], className = '') {
   const head = element('thead', {}, element('tr', {}, headers.map(value => element('th', { scope: 'col' }, value))));
   const body = element('tbody', {}, rows.map(row => element('tr', {}, row.map((value, index) =>
     element('td', {}, wrapColumns.includes(headers[index])
       ? element('div', { className: 'wrapped-review-text' }, value) : value)))));
   const wide = headers.length > 4;
-  const region = element('div', { className: 'table-scroll' + (wide ? ' wide-table' : ''), tabIndex: 0,
+  const region = element('div', { className: ['table-scroll', wide && 'wide-table', className].filter(Boolean).join(' '), tabIndex: 0,
     role: 'region', ariaLabel: wide ? '可橫向捲動的資料表' : '資料表' },
     element('table', {}, head, body));
   return wide ? element('div', {}, element('small', { className: 'table-swipe-hint' }, '左右滑動可查看全部欄位'), region) : region;
@@ -908,12 +939,15 @@ function watchResultsStatus(request, unlocked, eventId, syncTimers) {
     try {
       const status = await api('results-status', adminKey, undefined, eventId);
       if (request !== viewRequest) return;
-      if (status.resultsUnlocked !== unlocked) return show();
-      syncTimers(status.timers, sentAt);
+      if (status.resultsUnlocked !== unlocked) {
+        if (!status.resultsUnlocked) scoreExclusions = null;
+        return show();
+      }
+      syncTimers?.(status.timers, sentAt);
     } catch (error) {
       if (request !== viewRequest) return;
       if (error.status === 401 || error.status === 409) return show();
-      syncTimers();
+      syncTimers?.();
     }
     watchResultsStatus(request, unlocked, eventId, syncTimers);
   }, 5000);
@@ -1208,6 +1242,11 @@ function judgeTimerSettings(stage, title, enabled, eventId) {
   return element('div', { className: 'row' }, toggle, status);
 }
 
+function currentScoreExclusions() {
+  return scoreExclusions?.event === config.event.id ? scoreExclusions
+    : { event: config.event.id, judges: new Set(), lowest: false, highest: false };
+}
+
 function scoresForResults(person, excludedJudges, dropLowest, dropHighest) {
   const lowest = Number(dropLowest);
   const highest = Number(dropHighest);
@@ -1230,14 +1269,16 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const registeredCount = auditionJudges.length;
   const isComplete = person => registeredCount > 0 && person.reviews.length === registeredCount;
+  if (!resultsUnlocked) scoreExclusions = null;
+  const exclusions = currentScoreExclusions();
   const completed = applicants.filter(isComplete).length;
   const order = element('select', {},
     option('total', '綜合分數'), config.items.map((item, i) => option(i, item)), option('id', '報名編號'));
   const filter = element('select', {}, option('all', '全部'), option('complete', '已評齊'), option('incomplete', '尚未評齊'));
-  const dropLowest = element('input', { type: 'checkbox' });
-  const dropHighest = element('input', { type: 'checkbox' });
+  const dropLowest = element('input', { type: 'checkbox', checked: exclusions.lowest });
+  const dropHighest = element('input', { type: 'checkbox', checked: exclusions.highest });
   const excludedInputs = auditionJudges.map(judge => ({
-    judge, input: element('input', { type: 'checkbox' }),
+    judge, input: element('input', { type: 'checkbox', checked: exclusions.judges.has(judge.id) }),
   }));
   const exclusionLabel = (text, input) => element('label', { className: 'confirmation' }, input, text);
   const exclusionControls = element('details', {},
@@ -1257,8 +1298,8 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   function renderTable() {
     const key = order.value;
     const chartKey = key === 'id' ? 'total' : key;
-    const excludedJudges = new Set(excludedInputs.filter(({ input }) => input.checked).map(({ judge }) => judge.id));
-    const people = applicants.map(person => scoresForResults(person, excludedJudges, dropLowest.checked, dropHighest.checked))
+    const { judges: excludedJudges, lowest, highest } = currentScoreExclusions();
+    const people = applicants.map(person => scoresForResults(person, excludedJudges, lowest, highest))
       .sort((a, b) => key === 'id' ? a.id - b.id :
         (rating(b, key) ?? -1) - (rating(a, key) ?? -1) || a.id - b.id);
     let rank = 0;
@@ -1286,7 +1327,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     }
     const linkedRows = exportRows.map(([rank, id, name, ...scores]) =>
       [rank, id, questionnaireLink(Number(id), name), ...scores]);
-    region.replaceChildren(linkedRows.length ? dataTable(headers, linkedRows)
+    region.replaceChildren(linkedRows.length ? dataTable(headers, linkedRows, [], 'score-table')
       : element('p', {}, '沒有符合條件的評分資料。'));
     if (resultsUnlocked) {
       const maxScore = chartKey === 'total' ? config.max * config.items.length : config.max;
@@ -1296,7 +1337,15 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     }
   }
   order.onchange = filter.onchange = renderTable;
-  exclusionControls.onchange = renderTable;
+  exclusionControls.onchange = () => {
+    scoreExclusions = {
+      event: config.event.id,
+      judges: new Set(excludedInputs.filter(({ input }) => input.checked).map(({ judge }) => judge.id)),
+      lowest: dropLowest.checked,
+      highest: dropHighest.checked,
+    };
+    renderTable();
+  };
   renderTable();
 
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
