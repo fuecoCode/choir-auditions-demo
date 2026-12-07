@@ -1370,7 +1370,7 @@ class Handler(BaseHTTPRequestHandler):
             review = dict(row)
             review['golden'] = bool(review['golden'])
             review['scores'] = json.loads(review['scores'])
-            review['notes'] = json.loads(review['notes'])
+            review['notes'] = ranked_notes(json.loads(review['notes']))
             reviews.setdefault(row['applicant'], []).append(review)
         votes_where = '' if applicant is None else 'WHERE applicant=? '
         golden_counts = {row['applicant']: row['votes'] for row in db.execute(

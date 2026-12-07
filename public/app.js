@@ -1085,9 +1085,20 @@ function judgeReviewDetails(judges, applicants) {
   const sections = ordered.map(([id, rows]) => {
     const name = names.get(id);
     const title = number(id) + ' 號考官' + (name ? ' · ' + name : '');
+    const records = rows.map(([applicantNumber, applicant, , , ...values]) => {
+      const fields = headers.slice(4).map((label, index) => [label, values[index] === '' ? '—' : values[index] ?? '—']);
+      const textStart = config.items.length + 2 + 4; // Scores, total, Golden, pitches and voice choices.
+      const choiceFields = fields.slice(0, textStart);
+      const choices = dataTable(choiceFields.map(([label]) => label), [choiceFields.map(([, value]) => value)]);
+      const comments = element('dl', { className: 'judge-review-fields' },
+        fields.slice(textStart).map(([label, value]) => element('div', {},
+          element('dt', {}, label), element('dd', {}, value))));
+      return element('details', { className: 'judge-review-record', open: rows.length === 1 },
+        element('summary', {}, applicantNumber + ' · ' + applicant), choices, comments);
+    });
     return element('details', { className: 'judge-detail' },
       element('summary', {}, element('strong', {}, title), element('small', {}, ' · ' + rows.length + ' 筆評分')),
-      dataTable(headers, rows, ['總評', '備註'], 'applicant-name-table'),
+      element('div', { className: 'stack' }, records),
       element('div', { className: 'row metrics' },
         button('下載 ' + number(id) + ' 號考官明細', () =>
           download('考官' + number(id) + '評分明細.csv', [headers, ...rows]))));

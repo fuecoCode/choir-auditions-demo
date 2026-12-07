@@ -231,7 +231,11 @@ main > nav + #app { margin-top: 1.25rem; }
 .total-bar::-moz-meter-bar { background: var(--green); }
 .total-bar-value { font-variant-numeric: tabular-nums; }
 .judge-detail { border: 1px solid var(--line); border-radius: .65rem; padding: .5rem .75rem; }
-.judge-detail td { vertical-align: top; }
+.judge-review-record { border-top: 1px solid var(--line); }
+.judge-review-fields { display: grid; gap: .65rem; margin: .75rem 0; }
+.judge-review-fields > div { padding: .55rem .75rem; background: #f4f7f4; border-radius: .5rem; }
+.judge-review-fields dt { margin: 0; }
+.judge-review-fields dd { font-variant-numeric: tabular-nums; }
 .wrapped-review-text { width: clamp(9rem, 45vw, 22rem); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 620px) {
