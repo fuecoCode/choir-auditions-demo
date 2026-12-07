@@ -3,7 +3,7 @@ const demoEventsKey = 'choir-pages-events-v1';
 
 async function demoFetch(url, options = {}) {
   if (options.method === 'POST' &&
-      ['/api/judge-timer', '/api/judge-timer-settings', '/api/join', '/api/judge-logout'].includes(url) &&
+      ['/api/judge-timer', '/api/judge-timer-settings', '/api/join', '/api/judge-logout', '/api/review'].includes(url) &&
       globalThis.navigator?.locks) {
     return navigator.locks.request(demoKey + '-judge', () => demoRequest(url, options));
   }
@@ -12,6 +12,7 @@ async function demoFetch(url, options = {}) {
 
 async function demoRequest(url, options) {
   const route = url.replace(/^\/api\//, '');
+  const reviewLogPath = route.match(/^review-log(?:\?before=([1-9][0-9]{0,15}))?$/);
   const payload = options.body ? JSON.parse(options.body) : null;
   const headers = new Headers(options.headers);
   const auth = headers.get('Authorization');
@@ -269,7 +270,7 @@ async function demoRequest(url, options) {
     return reply({ ...status, name: person.name, answers: visibleAnswers(person), supplement: supplements[person.id] ?? '', event });
   }
   const questionnaire = route.match(/^staff-questionnaire\/([1-9][0-9]{0,8})(\/photo)?$/);
-  if (questionnaire || ['results', 'results-status', 'results-unlock', 'results-lock', 'queue', 'judge-slots', 'questionnaire-fields',
+  if (questionnaire || reviewLogPath || ['results', 'results-status', 'results-unlock', 'results-lock', 'queue', 'judge-slots', 'questionnaire-fields',
     'queue-control', 'applicant-status', 'staff-check-in', 'judge-timer-settings'].includes(route)) {
     if (token !== 'demo') return error('展示管理密碼為 demo。', 401);
     if (!eventMatches) return staleEvent();
@@ -339,6 +340,13 @@ async function demoRequest(url, options) {
       return save({ resultsUnlocked: false });
     }
     const resultsUnlocked = state.resultsUnlocked === true;
+    if (reviewLogPath && options.method !== 'POST') {
+      if (!resultsUnlocked) return error('請先解鎖評分紀錄。', 403);
+      const before = reviewLogPath[1] ? Number(reviewLogPath[1]) : Infinity;
+      const rows = (state.reviewLog ?? []).filter(entry => entry.id < before).reverse().slice(0, 51);
+      const entries = rows.slice(0, 50);
+      return reply({ entries, nextBefore: rows.length > 50 ? entries.at(-1).id : null });
+    }
     if (route === 'results-status' && options.method !== 'POST') return reply({ resultsUnlocked });
     if (route === 'results') {
       const admissions = state.admissions ?? {};
@@ -507,6 +515,16 @@ async function demoRequest(url, options) {
     };
     return save({ ok: true });
   }
+  if (route === 'review' && options.method === 'POST') {
+    if (!Array.isArray(payload.scores) || payload.scores.length !== seed.items.length ||
+        payload.scores.some(score => !Number.isInteger(score) || score < 1 || score > 10)) {
+      return error('五項分數都必須填寫 1 至 10 的整數。');
+    }
+    if (!Array.isArray(payload.notes) || payload.notes.length !== seed.notes.length ||
+        payload.notes.some(note => typeof note !== 'string' || note.length > 1000)) {
+      return error('每個評語欄位最多 1000 字。');
+    }
+  }
   if (options.method === 'POST' && (route === 'golden' || (route === 'review' && payload.golden))) {
     state.goldenChoices ??= {};
     const existing = state.goldenChoices[judge.id];
@@ -515,9 +533,15 @@ async function demoRequest(url, options) {
     if (route === 'golden') return save({ goldenApplicant: payload.applicant });
   }
   if (route === 'review' && options.method === 'POST') {
-    state.reviews[payload.applicant + ':' + judge.id] = {
+    const review = {
       scores: payload.scores, notes: payload.notes, updated: updatedAt(),
     };
+    state.reviews[payload.applicant + ':' + judge.id] = review;
+    const person = applicantsForEvent.find(({ id }) => id === payload.applicant);
+    state.reviewLog ??= [];
+    state.reviewLog.push({ id: (state.reviewLog.at(-1)?.id ?? 0) + 1, applicant: person.id,
+      applicantName: person.name, judge: judge.id, judgeName: judge.name,
+      scores: review.scores, notes: review.notes, submittedAt: review.updated });
     return save({ ok: true });
   }
   if (route.startsWith('photos/')) {

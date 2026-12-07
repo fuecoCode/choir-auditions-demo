@@ -831,7 +831,7 @@ function judgeSlotControls(stage, judgeCount) {
     }, label('考官人數（' + minimum + '–99）', count), submit('儲存' + title)));
 }
 
-function adminSections(sections) {
+function adminSections(sections, onActivate) {
   const nav = element('nav', { className: 'admin-nav', ariaLabel: '招生管理功能' });
   const pages = element('div');
   const tabs = sections.map(([id, title, ...content]) => {
@@ -847,6 +847,7 @@ function adminSections(sections) {
       page.hidden = id !== section;
       control.setAttribute('aria-current', id === section ? 'page' : 'false');
     }
+    onActivate(section);
   }
   nav.append(...tabs.map(({ control }) => control));
   pages.append(...tabs.map(({ page }) => page));
@@ -874,7 +875,7 @@ function resultsUnlockPanel(title, description) {
   const password = element('input', { type: 'password', required: true, autocomplete: 'off' });
   return panel(element('h2', {}, title + '已鎖定'),
     element('p', { className: 'muted' }, description),
-    element('p', { className: 'muted' }, '解鎖後，本場所有工作人員都可查看評分總表與面談紀錄。'),
+    element('p', { className: 'muted' }, '解鎖後，本場所有工作人員都可查看評分總表、評分紀錄與面談紀錄。'),
     formWith(async () => {
       await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
       await show();
@@ -926,6 +927,50 @@ function judgeReviewDetails(judges, applicants) {
   const detail = panel(element('h2', {}, '考官評分明細'),
     sections.length ? element('div', { className: 'stack' }, sections) : element('p', {}, '尚未收到考官評分。'));
   return { detail, downloadAll: () => download('考官評分明細.csv', [headers, ...ordered.flatMap(([, rows]) => rows)]) };
+}
+
+function reviewLogPanel(eventId) {
+  const headers = ['送出時間（UTC）', '考官', '應試者', ...config.items, '合計', ...config.notes];
+  const content = element('div');
+  const status = element('p', { className: 'muted', role: 'status' });
+  const refresh = button('更新評分紀錄', () => load());
+  const older = button('載入較早紀錄', () => load(nextBefore));
+  older.hidden = true;
+  const section = panel(element('h2', {}, '評分紀錄'),
+    element('div', { className: 'row metrics' }, refresh), status, content,
+    element('div', { className: 'row metrics' }, older));
+  let entries = [];
+  let nextBefore;
+
+  async function load(before) {
+    if (!section.isConnected || refresh.disabled) return;
+    refresh.disabled = older.disabled = true;
+    status.textContent = '載入中…';
+    try {
+      const result = await api('review-log' + (before ? '?before=' + before : ''), adminKey, undefined, eventId);
+      if (!section.isConnected) return;
+      entries = before ? entries.concat(result.entries) : result.entries;
+      nextBefore = result.nextBefore;
+      const rows = entries.map(entry => [entry.submittedAt, number(entry.judge) + ' · ' + entry.judgeName,
+        number(entry.applicant) + ' · ' + entry.applicantName, ...entry.scores,
+        entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes]);
+      content.replaceChildren(...(rows.length ? [dataTable(headers, rows, ['總評', '備註'])] : []));
+      older.hidden = !nextBefore;
+      status.textContent = rows.length ? '已顯示 ' + rows.length + ' 筆評分紀錄。' : '尚未收到評分紀錄。';
+    } catch (error) {
+      if (!section.isConnected) return;
+      if ([401, 403, 409].includes(error.status)) {
+        content.replaceChildren();
+        await show();
+      } else {
+        status.textContent = error.message;
+      }
+    } finally {
+      refresh.disabled = older.disabled = false;
+    }
+  }
+
+  return { section, open: () => { if (nextBefore === undefined) void load(); } };
 }
 
 function admissionsPanel(applicants, admissions) {
@@ -1208,11 +1253,14 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     region, element('div', { className: 'row metrics' },
       button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
       button('下載全部考官明細', downloadAll)));
+  const reviewLog = resultsUnlocked ? reviewLogPanel(eventId) : null;
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
       : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
     ['interview', '面談紀錄', resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes)
       : resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入招生操作密碼即可查閱及下載面談紀錄。')],
+    ['review-log', '評分紀錄', reviewLog ? reviewLog.section :
+      resultsUnlockPanel('評分紀錄', '本場測試結束後，輸入招生操作密碼即可查閱歷次送出的評分。')],
     ['queue', '現場叫號', queueControls(queues)],
     ['roster', '應試名單', config.staticDemo ? null : panel(importer), questionnaireSettings(questionnaireFields),
       applicantRosterPanel(applicants)],
@@ -1223,16 +1271,16 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       config.staticDemo ? null : panel(devices)],
     ['events', '場次管理', ...eventManagement(events)],
-  ]);
+  ], section => { if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open); });
   app.replaceChildren(heading('招生管理', resultsUnlocked
     ? '已評齊 ' + completed + ' / ' + applicants.length + ' 位應試者' : '共 ' + applicants.length + ' 位應試者'),
     element('div', { className: 'row' }, button('重新整理', () => show()),
       resultsUnlocked ? button('重新鎖定結果', async () => {
-        if (!confirm('要為本場所有工作人員重新鎖定評分總表和面談紀錄嗎？')) return;
+        if (!confirm('要為本場所有工作人員重新鎖定評分總表、評分紀錄和面談紀錄嗎？')) return;
         try {
           await api('results-lock', adminKey, {}, events.activeEvent);
           await show();
-          notify('已鎖定本場的評分總表與面談紀錄');
+          notify('已鎖定本場的評分總表、評分紀錄與面談紀錄');
         } catch (error) {
           notify(error.message);
         }
