@@ -974,8 +974,6 @@ class Handler(BaseHTTPRequestHandler):
                 return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone(),
                                           now, judge['id'])
         if photo_path:
-            if interview and self.command != 'GET':
-                raise RequestError('面談考官只能查看應試者照片。', 403)
             return self.photo(db, int(photo_path[1]), token, body)
         if route == ('GET', '/api/roster'):
             db.execute('BEGIN')

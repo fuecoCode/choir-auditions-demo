@@ -627,8 +627,7 @@ function readOnlySupplement(content) {
 }
 
 function showJudgeForm(judge, person, formPanel, goldenPanel) {
-  const photo = photoSection(person, 'photos/' + person.id, judgeToken,
-    { readOnly: judge.stage === 'interview' });
+  const photo = photoSection(person, 'photos/' + person.id, judgeToken);
   const supplement = readOnlySupplement(person.supplement);
   const notice = button('有現場補充資訊 · 查看第五部分', () => {
     supplement.open = true;
