@@ -720,16 +720,54 @@ function showStaffLogin() {
   app.replaceChildren(element('h1', {}, title + '登入'), card);
 }
 
-function dataTable(headers, rows, wrapColumns = [], className = '') {
-  const head = element('thead', {}, element('tr', {}, headers.map(value => element('th', { scope: 'col' }, value))));
+function dataTable(headers, rows, wrapColumns = [], className = '', hiddenColumns = new Set()) {
+  const head = element('thead', {}, element('tr', {}, headers.map(value =>
+    element('th', { scope: 'col', hidden: hiddenColumns.has(value) }, value))));
   const body = element('tbody', {}, rows.map(row => element('tr', {}, row.map((value, index) =>
-    element('td', {}, wrapColumns.includes(headers[index])
+    element('td', { hidden: hiddenColumns.has(headers[index]) }, wrapColumns.includes(headers[index])
       ? element('div', { className: 'wrapped-review-text' }, value) : value)))));
-  const wide = headers.length > 4;
+  const wide = headers.length - hiddenColumns.size > 4;
   const region = element('div', { className: ['table-scroll', wide && 'wide-table', className].filter(Boolean).join(' '), tabIndex: 0,
     role: 'region', ariaLabel: wide ? '可橫向捲動的資料表' : '資料表' },
     element('table', {}, head, body));
   return wide ? element('div', {}, element('small', { className: 'table-swipe-hint' }, '左右滑動可查看全部欄位'), region) : region;
+}
+
+function selectableTable(key, headers, wrapColumns, className, emptyMessage) {
+  const storageKey = 'choir-hidden-columns-' + key;
+  const hiddenColumns = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(saved)) headers.filter(header => saved.includes(header)).forEach(header => hiddenColumns.add(header));
+  } catch {
+    // Column choices remain usable when browser storage is unavailable.
+  }
+  const content = element('div');
+  let rows = [];
+  function render() {
+    const message = hiddenColumns.size === headers.length ? '請勾選至少一個要顯示的欄位。' : emptyMessage;
+    const table = rows.length && hiddenColumns.size < headers.length
+      ? dataTable(headers, rows, wrapColumns, className, hiddenColumns)
+      : message ? element('p', { className: 'muted', role: 'status' }, message) : null;
+    content.replaceChildren(...(table ? [table] : []));
+  }
+  const controls = element('details', { className: 'table-column-options' },
+    element('summary', {}, '顯示欄位'),
+    element('div', { className: 'table-column-options-list' }, headers.map(header => {
+      const input = element('input', { type: 'checkbox', checked: !hiddenColumns.has(header) });
+      input.onchange = () => {
+        if (input.checked) hiddenColumns.delete(header);
+        else hiddenColumns.add(header);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify([...hiddenColumns]));
+        } catch {
+          // Keep the current selections for this view.
+        }
+        render();
+      };
+      return element('label', { className: 'confirmation' }, input, header);
+    })));
+  return { controls, content, setRows(nextRows) { rows = nextRows; render(); } };
 }
 
 function download(filename, rows) {
@@ -1014,13 +1052,13 @@ function judgeReviewDetails(judges, applicants) {
 
 function reviewLogPanel(eventId) {
   const headers = ['送出時間（UTC）', '考官', '應試者', ...config.items, '合計', ...config.notes];
-  const content = element('div');
+  const table = selectableTable('review-log', headers, ['總評', '備註'], 'review-log-table');
   const status = element('p', { className: 'muted', role: 'status' });
   const refresh = button('更新評分紀錄', () => load());
   const older = button('載入較早紀錄', () => load(nextBefore));
   older.hidden = true;
   const section = panel(element('h2', {}, '評分紀錄'),
-    element('div', { className: 'row metrics' }, refresh), status, content,
+    element('div', { className: 'row metrics' }, refresh), table.controls, status, table.content,
     element('div', { className: 'row metrics' }, older));
   let entries = [];
   let nextBefore;
@@ -1037,13 +1075,13 @@ function reviewLogPanel(eventId) {
       const rows = entries.map(entry => [entry.submittedAt, number(entry.judge) + ' · ' + entry.judgeName,
         number(entry.applicant) + ' · ' + entry.applicantName, ...entry.scores,
         entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes]);
-      content.replaceChildren(...(rows.length ? [dataTable(headers, rows, ['總評', '備註'], 'review-log-table')] : []));
+      table.setRows(rows);
       older.hidden = !nextBefore;
       status.textContent = rows.length ? '已顯示 ' + rows.length + ' 筆評分紀錄。' : '尚未收到評分紀錄。';
     } catch (error) {
       if (!section.isConnected) return;
       if ([401, 403, 409].includes(error.status)) {
-        content.replaceChildren();
+        table.setRows([]);
         await show();
       } else {
         status.textContent = error.message;
@@ -1111,9 +1149,10 @@ function interviewNotesPanel(judges, applicants, notes) {
   const rows = notes.map(({ applicant, judge, note, updated }) =>
     [number(applicant), people.get(applicant) ?? '', number(judge), names.get(judge) ?? '', note, updated]);
   const displayRows = rows.map(([id, name, ...rest]) => [id, questionnaireLink(Number(id), name), ...rest]);
+  const table = selectableTable('interview', headers, ['面談內容'], 'applicant-name-table', '尚未收到面談紀錄。');
+  table.setRows(displayRows);
   return panel(element('h2', {}, '面談紀錄'),
-    rows.length ? dataTable(headers, displayRows, ['面談內容'], 'applicant-name-table')
-      : element('p', {}, '尚未收到面談紀錄。'),
+    table.controls, table.content,
     rows.length ? button('下載面談紀錄', () => download('面談紀錄.csv', [headers, ...rows])) : null);
 }
 
@@ -1289,12 +1328,12 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       exclusionLabel('剔除最高分', dropHighest), exclusionLabel('剔除最低分', dropLowest)),
     element('div', { className: 'row metrics' },
       excludedInputs.map(({ judge, input }) => exclusionLabel('排除 ' + judgeLabel(judge), input))));
-  const region = element('div');
   const chart = element('div', { ariaLive: 'polite' });
   const chartTitle = element('h3', {});
   const chartScale = element('small', { className: 'right' });
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
   const headers = ['名次', '稱呼', '報名編號', ...config.items, '綜合分數', 'Golden 票數', '已評考官', '計分份數'];
+  const table = selectableTable('scores', headers, [], 'score-table', '沒有符合條件的評分資料。');
   let exportRows = [];
   function renderTable() {
     const key = order.value;
@@ -1328,8 +1367,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     }
     const linkedRows = exportRows.map(([rank, name, id, ...scores]) =>
       [rank, questionnaireLink(Number(id), name), id, ...scores]);
-    region.replaceChildren(linkedRows.length ? dataTable(headers, linkedRows, [], 'score-table')
-      : element('p', {}, '沒有符合條件的評分資料。'));
+    table.setRows(linkedRows);
     if (resultsUnlocked) {
       const maxScore = chartKey === 'total' ? config.max * config.items.length : config.max;
       chartTitle.textContent = chartKey === 'total' ? '總分比較' : config.items[Number(chartKey)] + '比較';
@@ -1382,7 +1420,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     exclusionControls,
     element('section', { className: 'total-chart', ariaLabel: '分數比較' },
       element('div', { className: 'row' }, chartTitle, chartScale), chart),
-    region, element('div', { className: 'row metrics' },
+    table.controls, table.content, element('div', { className: 'row metrics' },
       button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
       button('下載全部考官明細', downloadAll)));
   const reviewLog = resultsUnlocked ? reviewLogPanel(eventId) : null;

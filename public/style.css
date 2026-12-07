@@ -107,6 +107,9 @@ dt { color: var(--muted); font-size: .9rem; margin-top: .75rem; overflow-wrap: a
 dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
 .table-swipe-hint { display: none; }
+.table-column-options { margin: .75rem 0; }
+.table-column-options-list { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-top: .35rem; }
+.table-column-options-list label { min-height: 2.75rem; }
 table { border-collapse: collapse; width: 100%; text-align: left; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--line); padding: .7rem; white-space: nowrap; }
 th { background: #eaf1eb; }
@@ -214,6 +217,7 @@ main > nav + #app { margin-top: 1.25rem; }
   overflow-wrap: anywhere;
   box-shadow: 2px 0 var(--line);
 }
+.score-table:has(th:first-child[hidden]) :is(th, td):nth-child(2) { left: 0; }
 .score-table :is(th, td):nth-child(3) { padding-inline: .4rem; font-size: .875rem; }
 
 .applicant-name-table :is(th, td):nth-child(2) {
