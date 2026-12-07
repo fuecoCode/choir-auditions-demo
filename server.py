@@ -893,16 +893,25 @@ class Handler(BaseHTTPRequestHandler):
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
         if not photo_path and route not in (
             ('GET', '/api/roster'), ('GET', '/api/judge-live'), ('POST', '/api/judge-timer'),
-            ('POST', '/api/review'), ('POST', '/api/interview-note'), ('POST', '/api/golden')
+            ('POST', '/api/review'), ('POST', '/api/interview-note'), ('POST', '/api/golden'),
+            ('POST', '/api/judge-logout')
         ):
             raise RequestError('找不到頁面。', 404)
-        if self.path in ('/api/judge-live', '/api/judge-timer', '/api/golden'):
+        if self.path in ('/api/judge-live', '/api/judge-timer', '/api/golden', '/api/judge-logout'):
             self.check_event_header()
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
         if not judge or not token.startswith('staff:'):
             raise RequestError('請先選擇考官編號及填寫姓名。', 401)
         stage_of_judge = judge_slot(judge)['stage']
         interview = stage_of_judge == 'interview'
+        if route == ('POST', '/api/judge-logout'):
+            if body.get('stage') != stage_of_judge:
+                raise RequestError('請從已報到的考官入口登出。', 403)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('UPDATE judges SET token=? WHERE id=? AND token=?',
+                           ('released:' + secrets.token_urlsafe(32), judge['id'], token))
+            return {'ok': True}
         if route == ('GET', '/api/judge-live'):
             db.execute('BEGIN')
             now = time.time_ns() // 1_000_000

@@ -2,9 +2,10 @@ const demoKey = 'choir-pages-demo-v1';
 const demoEventsKey = 'choir-pages-events-v1';
 
 async function demoFetch(url, options = {}) {
-  if (options.method === 'POST' && ['/api/judge-timer', '/api/judge-timer-settings'].includes(url) &&
+  if (options.method === 'POST' &&
+      ['/api/judge-timer', '/api/judge-timer-settings', '/api/join', '/api/judge-logout'].includes(url) &&
       globalThis.navigator?.locks) {
-    return navigator.locks.request(demoKey + '-timers', () => demoRequest(url, options));
+    return navigator.locks.request(demoKey + '-judge', () => demoRequest(url, options));
   }
   return demoRequest(url, options);
 }
@@ -164,9 +165,10 @@ async function demoRequest(url, options) {
   }
   const judgeCount = state.judgeCount ?? 3;
   const interviewCount = state.interviewCount ?? 0;
-  const slots = [['audition', judgeCount], ['interview', interviewCount]].flatMap(([stage, count]) =>
-    Array.from({ length: count }, (_, i) => ({ stage, id: i + 1, taken: false })));
   const judgeKey = ({ stage, id }) => stage === 'interview' ? 'interview-' + id : String(id);
+  const slotTaken = key => Boolean(state.judges[key]) && state.judgeTokens?.[key] !== '';
+  const slots = [['audition', judgeCount], ['interview', interviewCount]].flatMap(([stage, count]) =>
+    Array.from({ length: count }, (_, i) => ({ stage, id: i + 1, taken: slotTaken(judgeKey({ stage, id: i + 1 })) })));
   const judges = slots.filter(slot => slot.stage === 'audition' || state.judges[judgeKey(slot)])
     .map(({ stage, id }) => ({ stage, id, name: state.judges[judgeKey({ stage, id })] || '展示考官 ' + id }));
   const updatedAt = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -196,8 +198,15 @@ async function demoRequest(url, options) {
     }
     if (payload.password !== 'demo') return error('面試官密碼有誤。', 401);
     const key = judgeKey({ stage, id: payload.id });
-    state.judges[key] = payload.name.trim();
-    return save({ token: 'staff-judge-' + event.id + ':' + key });
+    const name = payload.name.trim();
+    if (slotTaken(key) || (state.judges[key] && state.judges[key] !== name)) {
+      return error('此編號已使用，或姓名與原登記不符。', 409);
+    }
+    state.judges[key] = name;
+    state.judgeTokens ??= {};
+    const newToken = 'staff-judge-' + event.id + ':' + key + ':' + crypto.randomUUID();
+    state.judgeTokens[key] = newToken;
+    return save({ token: newToken });
   }
   if (route === 'queue' && options.method !== 'POST') return reply({ ...queueStatus(true), event });
   if (route === 'applicant' && payload) {
@@ -421,12 +430,20 @@ async function demoRequest(url, options) {
     state.queues[stage] = queue;
     return save(queueStatus());
   }
-  if (['judge-live', 'judge-timer', 'golden'].includes(route) && !eventMatches) return staleEvent();
+  if (['judge-live', 'judge-timer', 'golden', 'judge-logout'].includes(route) && !eventMatches) return staleEvent();
   const judge = judges.find(person => {
     const key = judgeKey(person);
+    if (!slotTaken(key)) return false;
+    if (state.judgeTokens?.[key]) return token === state.judgeTokens[key];
     return token === 'staff-judge-' + event.id + ':' + key || (original && token === 'staff-judge-' + key);
   });
-  if (!judge || !state.judges[judgeKey(judge)]) return error('請先登記考官。', 401);
+  if (!judge) return error('請先登記考官。', 401);
+  if (route === 'judge-logout' && options.method === 'POST') {
+    if (payload?.stage !== judge.stage) return error('請從已報到的考官入口登出。', 403);
+    state.judgeTokens ??= {};
+    state.judgeTokens[judgeKey(judge)] = '';
+    return save({ ok: true });
+  }
   if (route === 'judge-live' && options.method !== 'POST') {
     const now = Date.now();
     return reply({ ...queueStatus(true), supplements,

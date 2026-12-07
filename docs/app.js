@@ -165,7 +165,31 @@ function clearStaffSession() {
   showStaffLogin();
 }
 
-document.querySelector('#staff-logout').onclick = () => { if (mayLeave()) clearStaffSession(); };
+const staffLogout = document.querySelector('#staff-logout');
+staffLogout.onclick = async () => {
+  if (!mayLeave()) return;
+  if (workspace !== 'judge' || !judgeToken || !config) {
+    clearStaffSession();
+    return;
+  }
+  const token = judgeToken;
+  staffLogout.disabled = true;
+  try {
+    await api('judge-logout', token, { stage: judgeStage });
+  } catch (error) {
+    if (error.status !== 401) {
+      notify(error.message || '目前無法釋放裝置，請再試一次。');
+      return;
+    }
+  } finally {
+    staffLogout.disabled = false;
+  }
+  if (localStorage.getItem(judgeTokenKey) === token) localStorage.removeItem(judgeTokenKey);
+  if (token === legacyJudgeToken) clearLegacyJudgeToken();
+  judgeToken = '';
+  clearStaffSession();
+  notify('已登出並釋放考官裝置');
+};
 
 function clearLegacyJudgeToken() {
   if (localStorage.getItem('choir-judge') === legacyJudgeToken) localStorage.removeItem('choir-judge');
@@ -173,6 +197,7 @@ function clearLegacyJudgeToken() {
 }
 
 function showJoin() {
+  staffLogout.textContent = '登出';
   const title = judgeStages[judgeStage] + '考官報到';
   const slots = config.slots.filter(slot => slot.stage === judgeStage);
   if (!slots.length) {
@@ -372,6 +397,7 @@ function judgeQueueStatus(updateSupplements) {
 }
 
 function showRoster({ judge, applicants }) {
+  staffLogout.textContent = '登出並釋放裝置';
   const interview = judge.stage === 'interview';
   const pending = interview ? '待記錄' : '待評分';
   const done = interview ? '已記錄' : '已評分';
