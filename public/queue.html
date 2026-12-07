@@ -27,7 +27,7 @@
       <details id="number-editor" open>
         <summary>設定我的應試編號</summary>
         <form id="number-form" class="stack">
-          <label>應試編號 <input id="number-input" inputmode="numeric" pattern="[0-9]{1,9}" maxlength="9" required></label>
+          <label>叫號號碼 <input id="number-input" inputmode="numeric" pattern="[0-9]{1,9}" maxlength="9" required></label>
           <button class="primary" type="submit">顯示我的號碼</button>
         </form>
       </details>
@@ -41,7 +41,7 @@
         <h3>預計候位順序</h3>
         <ol id="interview-waiting" class="queue-waiting" role="list" hidden></ol>
         <p id="interview-empty" class="muted">—</p>
-        <p id="interview-note" class="queue-note" hidden></p>
+        <p id="interview-note" class="queue-note" role="status"></p>
       </section>
       <section class="panel queue-card">
         <h2>試唱</h2>
@@ -51,7 +51,7 @@
         <h3>預計候位順序</h3>
         <ol id="audition-waiting" class="queue-waiting" role="list" hidden></ol>
         <p id="audition-empty" class="muted">—</p>
-        <p id="audition-note" class="queue-note" hidden></p>
+        <p id="audition-note" class="queue-note" role="status"></p>
       </section>
     </div>
     <p id="queue-status" class="muted" role="status">正在連線…</p>

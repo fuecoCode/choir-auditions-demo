@@ -28,6 +28,7 @@ button, input, select, textarea { border: 1px solid var(--line); border-radius: 
 button { padding: .5rem .85rem; background: white; color: var(--green); font-weight: 680; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; }
 button:disabled { opacity: .55; cursor: wait; }
 button.primary, nav button[aria-current="page"] { color: white; background: var(--green); border-color: var(--green); }
+#applicant-supplement button:disabled { background: #e5e7e6; color: #505956; border-color: #cbd0cd; opacity: 1; cursor: default; }
 nav button { border-color: transparent; }
 :focus-visible { outline: 3px solid #bb742b; outline-offset: 2px; }
 input, select, textarea { color: inherit; width: 100%; padding: .5rem .7rem; background: white; min-width: 0; }
@@ -76,16 +77,15 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .judge-timer-floating[hidden] { display: none; }
 .judge-timer-floating:focus-within { z-index: 6; }
 .judge-timer-panel { grid-row: 1; width: min(20rem, calc(100vw - 2rem)); max-height: calc(100dvh - 5rem); overflow: auto; padding: .9rem 1rem; background: white; border: 1px solid var(--line); border-radius: .9rem; box-shadow: 0 .3rem 1.2rem #0002; }
+#staff-timer-panel { width: min(36rem, calc(100vw - 2rem)); }
 .judge-timer-button { border-radius: 2rem; box-shadow: 0 .25rem .8rem #0003; font-variant-numeric: tabular-nums; }
+button.judge-timer-button.is-finished { background: #b00020; color: #fff; border-color: #b00020; }
 .judge-timer { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .7rem; margin-top: .4rem; }
 .judge-timer-value { color: var(--green); font-size: 1.75rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .judge-timer-value.is-finished { color: #a32f27; }
-.staff-timers { margin-block: 1rem; max-width: 36rem; }
-.staff-timers h2 { margin-bottom: .5rem; font-size: 1rem; }
-.staff-timer-card { padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .75rem; background: white; }
-.staff-timer-card h3 { margin: 0; font-size: .9rem; }
 .judge-timer-form { display: grid; gap: .5rem; }
 .judge-timer-actions { margin-block: .45rem .75rem; }
+.judge-timer-actions[hidden], .judge-timer-form[hidden] { display: none; }
 .judge-timer-form input { min-height: 2.25rem; }
 body[data-workspace="judge"]:has(.judge-timer-floating:not([hidden])) main { padding-bottom: 5.5rem; }
 @media (max-width: 440px) {
@@ -119,12 +119,11 @@ th { background: #eaf1eb; }
 @media (max-width: 700px) { .columns { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 @media (max-width: 440px) { .scores { grid-template-columns: repeat(3, minmax(0, 1fr)); } .bar { gap: .35rem; } nav { gap: .1rem; } nav button { padding-inline: .45rem; } }
 
+.check-in-guide { background: #e8f2eb; border-inline-start: .3rem solid var(--green); border-radius: .45rem; padding: .75rem 1rem; }
 .queue-page { max-width: 54rem; }
 .queue-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .queue-stage { padding: .9rem; border: 1px solid var(--line); border-radius: .75rem; }
 .queue-stage h3 { margin-top: 0; }
-.queue-skipped { list-style: none; padding: 0; }
-.queue-skipped li { justify-content: space-between; margin-block: .5rem; }
 .queue-order { padding-inline-start: 1.7rem; }
 .queue-order li { margin-block: .35rem; overflow-wrap: anywhere; }
 .queue-card { margin: 0; }
@@ -134,6 +133,12 @@ th { background: #eaf1eb; }
 .queue-waiting li { background: #e8f2eb; border-radius: .45rem; padding: .3rem .55rem; font-weight: 700; }
 .queue-number { font-size: clamp(1.35rem, 4vw, 2.35rem); line-height: 1.2; font-weight: 750; color: var(--green); overflow-wrap: anywhere; }
 .queue-note { background: #e8f2eb; border-radius: .65rem; padding: .65rem; margin: .85rem 0 0; font-weight: 700; }
+.queue-card.is-next { border-color: #985300; box-shadow: inset 0 0 0 3px #985300; }
+.queue-card.is-next .queue-waiting li:first-child, .queue-note.is-next { background: #ffdc80; color: #482600; }
+.queue-card.is-called { border-color: #b00020; box-shadow: inset 0 0 0 3px #b00020; }
+.queue-card.is-called .queue-number { color: #b00020; }
+.queue-note.is-called { background: #b00020; color: #fff; }
+.queue-note:empty { padding: 0; margin: 0; }
 #queue-status { margin-top: 1rem; }
 #number-form { max-width: 21rem; }
 @media (max-width: 620px) {

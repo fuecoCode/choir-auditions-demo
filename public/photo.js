@@ -48,7 +48,7 @@ function questionnairePhoto(value) {
   return null;
 }
 
-function photoSection(person, path, token, { readOnly = false, eventId } = {}) {
+function photoSection(person, path, token, { readOnly = false, eventId, cameraFacing = 'environment' } = {}) {
   function element(tag, attrs, ...children) {
     const node = Object.assign(document.createElement(tag), attrs);
     node.append(...children.filter(child => child != null));
@@ -82,7 +82,7 @@ function photoSection(person, path, token, { readOnly = false, eventId } = {}) {
     Array.from(person.name)[0]);
   const status = element('p', { className: 'muted', role: 'status' }, '載入照片中…');
   const camera = readOnly ? null : element('input', { type: 'file', accept: 'image/*', hidden: true });
-  camera?.setAttribute('capture', 'environment');
+  camera?.setAttribute('capture', cameraFacing);
   const gallery = readOnly ? null : element('input', { type: 'file', accept: 'image/*', hidden: true });
   const take = camera ? button('現場拍照', () => camera.click()) : null;
   const pick = gallery ? button('選擇照片', () => gallery.click()) : null;

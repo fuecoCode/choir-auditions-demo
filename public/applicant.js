@@ -16,10 +16,23 @@ function setupSupplement(applicant, token, login) {
   const input = editor.querySelector('#supplement-content');
   const feedback = editor.querySelector('#supplement-status');
   const save = editor.querySelector('button');
+  const counter = editor.querySelector('#supplement-count');
   let previous = applicant.supplement ?? '';
   input.value = previous;
+  function updateSave() {
+    const changed = input.value.trim() !== previous;
+    counter.textContent = input.value.length.toLocaleString('zh-TW') + ' / ' + input.maxLength.toLocaleString('zh-TW');
+    save.disabled = input.readOnly || !changed || input.value.length > input.maxLength;
+  }
+  input.oninput = () => {
+    feedback.textContent = '';
+    updateSave();
+  };
+  updateSave();
   editor.onsubmit = async event => {
     event.preventDefault();
+    updateSave();
+    if (save.disabled) return;
     save.disabled = input.readOnly = true;
     feedback.textContent = '儲存中…';
     try {
@@ -43,7 +56,8 @@ function setupSupplement(applicant, token, login) {
     } catch {
       feedback.textContent = '暫時無法儲存，請重試。';
     } finally {
-      save.disabled = input.readOnly = false;
+      input.readOnly = false;
+      updateSave();
     }
   };
   return supplementSection(editor);
@@ -138,13 +152,56 @@ async function initQuestionnaire() {
     event.hidden = !event.textContent;
     const checkIn = document.querySelector('#applicant-check-in');
     const checkInStatus = document.querySelector('#applicant-check-in-status');
+    const guide = document.querySelector('#applicant-check-in-guide');
+    const callStatus = document.querySelector('#applicant-call-status');
+    const titles = { interview: '面試', audition: '試唱' };
+    let refreshing = false;
+    let checkInRevision = 0;
     function showCheckIn(queueNumber, cancelled) {
-      checkIn.hidden = cancelled || queueNumber != null;
-      checkInStatus.textContent = cancelled ? '已取消面試。' : queueNumber == null ? '尚未報到' :
-        '已報到，您的叫號號碼是 ' + String(queueNumber).padStart(2, '0') + ' 號。';
+      checkIn.hidden = guide.hidden = cancelled || queueNumber != null;
+      if (cancelled || queueNumber == null) showCall('');
+      const message = cancelled ? '已取消面試。' : queueNumber == null ? '尚未報到' :
+        '報到完成，您的號碼是 ' + String(queueNumber).padStart(2, '0') + ' 號。';
+      if (checkInStatus.textContent !== message) checkInStatus.textContent = message;
+    }
+    function showCall(message) {
+      if (callStatus.textContent !== message) callStatus.textContent = message;
+    }
+    async function refreshCall() {
+      if (refreshing || document.hidden || currentToken() !== token) return;
+      refreshing = true;
+      const revision = checkInRevision;
+      const controller = new AbortController();
+      const { signal } = controller;
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      try {
+        const [session, queue] = await Promise.all([
+          fetch('/api/applicant-session', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal }),
+          fetch('/api/queue', { cache: 'no-store', signal }),
+        ]);
+        if (currentToken() !== token) return;
+        if (session.status === 401) {
+          forgetSession();
+          location.replace(login);
+          return;
+        }
+        if (!session.ok || !queue.ok) throw new Error();
+        const [{ queueNumber, cancelled, event }, snapshot] = await Promise.all([session.json(), queue.json()]);
+        if (currentToken() !== token || checkIn.disabled || checkInRevision !== revision) return;
+        showCheckIn(queueNumber, cancelled);
+        const called = cancelled || queueNumber == null || event?.id !== snapshot.event?.id ? [] :
+          Object.keys(titles).filter(stage => snapshot[stage]?.current === queueNumber).map(stage => titles[stage]);
+        showCall(called.length ? '輪到您了，請前往' + called.join('、') + '區。' : '');
+      } catch {
+        showCall('');
+      } finally {
+        clearTimeout(timeout);
+        refreshing = false;
+      }
     }
     showCheckIn(applicant.queueNumber, applicant.cancelled);
     checkIn.onclick = async () => {
+      checkInRevision++;
       checkIn.disabled = true;
       checkInStatus.textContent = '報到中…';
       try {
@@ -165,15 +222,22 @@ async function initQuestionnaire() {
         checkInStatus.textContent = '暫時無法報到，請重試。';
       } finally {
         checkIn.disabled = false;
+        if (checkIn.hidden) void refreshCall();
       }
     };
     const photo = document.querySelector('#applicant-photo');
-    photo.replaceChildren(photoSection(applicant, 'applicant-photo', token));
+    photo.replaceChildren(photoSection(applicant, 'applicant-photo', token, { cameraFacing: 'user' }));
     const answers = document.querySelector('#applicant-answers');
-    answers.replaceChildren(renderQuestionnaire(applicant.answers, setupSupplement(applicant, token, login)));
+    answers.replaceChildren(renderQuestionnaire(applicant.answers, setupSupplement(applicant, token, login),
+      { openFirst: true }));
     document.querySelector('#applicant-details').hidden = false;
     status.textContent = '';
+    void refreshCall();
+    const poll = setInterval(refreshCall, 5000);
+    document.addEventListener('visibilitychange', refreshCall);
     document.querySelector('#applicant-close').onclick = async () => {
+      clearInterval(poll);
+      document.removeEventListener('visibilitychange', refreshCall);
       forgetSession();
       document.querySelector('#applicant-details').hidden = true;
       answers.replaceChildren();

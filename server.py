@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from collections import deque
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,9 +22,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ITEMS = ['音準', '音色', '音感', '視譜', '節奏感']
 ADMISSION_VOICES = ('Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2')
-NOTES = ['最低音', '最高音', '聲部', '總評', '備註']
+NOTES = ['最低音', '最高音', '聲部第一順位', '聲部第二順位', '總評', '備註']
+
 MAX_PHOTO_BYTES = 2_000_000
-MAX_SUPPLEMENT_LENGTH = 2000
+MAX_SUPPLEMENT_LENGTH = 500
 QUEUE_STAGES = ('interview', 'audition')
 QUEUE_PREVIEW_LIMIT = 5
 DEFAULT_TIMER_SECONDS = 5 * 60
@@ -47,6 +49,12 @@ ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'
           '/questionnaire.js': ('questionnaire.js', 'text/javascript'),
           '/photo.js': ('photo.js', 'text/javascript'),
           '/style.css': ('style.css', 'text/css')}
+
+
+
+def ranked_notes(notes):
+    return notes[:3] + [''] + notes[3:] if len(notes) == len(NOTES) - 1 else notes
+
 
 
 def normalize(label):
@@ -388,7 +396,7 @@ def initialize_event_tables(db):
                'COALESCE((SELECT ends_at FROM interview_timer WHERE singleton=1), 0)) '
                'ON CONFLICT(stage) DO NOTHING', (DEFAULT_TIMER_SECONDS,))
     db.execute("INSERT INTO judge_timers (stage, enabled, duration_seconds, ends_at) "
-               "VALUES ('audition', 1, ?, 0) ON CONFLICT(stage) DO NOTHING",
+               "VALUES ('audition', 0, ?, 0) ON CONFLICT(stage) DO NOTHING",
                (DEFAULT_TIMER_SECONDS,))
     db.execute('CREATE TABLE IF NOT EXISTS golden_votes ('
                'judge INTEGER PRIMARY KEY REFERENCES judges(id), applicant INTEGER NOT NULL REFERENCES applicants(id))')
@@ -408,12 +416,9 @@ def record_golden_vote(db, judge, applicant):
         raise RequestError('你已送出本場的 Golden，無法更改。', 409)
 
 
-def judge_timer_status(row, now, judge_id=None):
-    owner = row['owner_judge']
+def judge_timer_status(row, now):
     return {'endsAt': row['ends_at'], 'serverNow': now, 'enabled': bool(row['enabled']),
-            'durationSeconds': row['duration_seconds'], 'pausedMs': row['paused_ms'],
-            'ownerNumber': owner - JUDGE_OFFSETS[row['stage']] if owner is not None else None,
-            'canControl': judge_id is not None and (owner is None or owner == judge_id)}
+            'durationSeconds': row['duration_seconds'], 'pausedMs': row['paused_ms']}
 
 
 def staff_timer_status(db):
@@ -456,30 +461,21 @@ def stage_queue_states(db):
             for stage in QUEUE_STAGES}
 
 
-def queue_next(people, current, progress):
+def queue_order(people, current, progress):
     skipped, completed = progress['skipped'], set(progress['completed'])
-    returning = min(((skipped[str(number)], person['number'], number) for number, person in people.items()
-                     if number != current and skipped.get(str(number)) is not None), default=None)
-    if returning and returning[0] <= progress['calls']:
-        return returning[2]
-    waiting = next((number for number in people
-                    if number != current and number not in completed and str(number) not in skipped), None)
-    if waiting is not None:
-        return waiting
-    return returning[2] if returning else None
-
-
-def queue_preview(people, current, progress):
-    candidates = people.copy()
-    projected = progress.copy()
-    waiting = []
-    for _ in range(QUEUE_PREVIEW_LIMIT):
-        upcoming = queue_next(candidates, current, projected)
-        if upcoming is None:
-            break
-        waiting.append(candidates.pop(upcoming))
-        projected['calls'] += 1
-    return waiting
+    waiting = deque(number for number in people
+                    if number != current and number not in completed and str(number) not in skipped)
+    returning = deque(sorted(
+        (skipped[str(number)], person['number'], number) for number, person in people.items()
+        if number != current and skipped.get(str(number)) is not None
+    ))
+    order = []
+    while waiting or returning:
+        if returning and (not waiting or returning[0][0] <= progress['calls'] + len(order)):
+            order.append(returning.popleft()[2])
+        else:
+            order.append(waiting.popleft())
+    return order
 
 
 def save_stage_queue(db, stage, current, progress):
@@ -494,7 +490,8 @@ def queue_status(db, *, public=False):
     people = queue_people(db)
     queues = {}
     for stage, (current, progress) in stage_queue_states(db).items():
-        waiting = queue_preview(people, current, progress)
+        order = queue_order(people, current, progress)
+        waiting = [people[number] for number in order[:QUEUE_PREVIEW_LIMIT]]
         upcoming = waiting[0] if waiting else None
         current_person = people.get(current)
         if public:
@@ -507,11 +504,10 @@ def queue_status(db, *, public=False):
                 'current': current_person, 'next': upcoming, 'waiting': waiting, 'revision': progress['revision'],
                 'undoAction': progress['undo']['action'] if 'undo' in progress else None,
                 'rejoinable': [person for number, person in people.items()
-                               if number != current and (number in completed
-                                                         or str(number) in progress['skipped'])],
-                'skipped': [dict(person, remaining=None if progress['skipped'][str(number)] is None else
-                                 max(0, progress['skipped'][str(number)] - progress['calls']))
-                            for number, person in people.items() if str(number) in progress['skipped']],
+                               if number != current and number in completed],
+                'skipped': [person for number, person in people.items()
+                            if str(number) in progress['skipped'] and progress['skipped'][str(number)] is None],
+                'insertBefore': [people[number] for number in order],
             }
     return queues
 
@@ -825,7 +821,7 @@ class Handler(BaseHTTPRequestHandler):
         review_log_path = re.fullmatch(r'/api/review-log(?:\?before=([1-9][0-9]{0,15}))?', self.path)
         if questionnaire or review_log_path or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields', '/api/judge-timer-settings',
-                         '/api/applicant-status', '/api/staff-check-in', '/api/queue-control'):
+                         '/api/applicant-status', '/api/staff-check-in', '/api/queue-control', '/api/judge-timer'):
             if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
                 raise RequestError('管理密碼有誤。', 401)
             self.check_event_header()
@@ -836,6 +832,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.staff_questionnaire(db, int(questionnaire[1]))
             if route == ('POST', '/api/questionnaire-fields'):
                 return self.update_questionnaire_fields(db, body.get('visibility'))
+            if route == ('POST', '/api/judge-timer'):
+                return self.update_timer(db, body)
             if route == ('POST', '/api/judge-timer-settings'):
                 stage, enabled = body.get('stage'), body.get('enabled')
                 if stage not in QUEUE_STAGES or type(enabled) is not bool:
@@ -846,7 +844,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not enabled:
                         db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=0, owner_judge=NULL WHERE stage=?',
                                    (stage,))
-                return {'enabled': enabled}
+                    return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?',
+                                                         (stage,)).fetchone(), time.time_ns() // 1_000_000)
             if route == ('POST', '/api/import'):
                 self.verify_operations_password(body.get('password'))
                 csv_text = body.get('csv')
@@ -908,12 +907,12 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('操作有誤。', 400)
         photo_path = re.fullmatch(r'/api/photos/([1-9][0-9]{0,8})', self.path)
         if not photo_path and route not in (
-            ('GET', '/api/roster'), ('GET', '/api/judge-live'), ('POST', '/api/judge-timer'),
+            ('GET', '/api/roster'), ('GET', '/api/judge-live'),
             ('POST', '/api/review'), ('POST', '/api/interview-note'), ('POST', '/api/golden'),
             ('POST', '/api/judge-logout')
         ):
             raise RequestError('找不到頁面。', 404)
-        if self.path in ('/api/judge-live', '/api/judge-timer', '/api/golden', '/api/judge-logout'):
+        if self.path in ('/api/judge-live', '/api/golden', '/api/judge-logout'):
             self.check_event_header()
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
         if not judge or not token.startswith('staff:'):
@@ -934,47 +933,7 @@ class Handler(BaseHTTPRequestHandler):
             return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db),
                     'timers': {stage_of_judge: judge_timer_status(
                         db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage_of_judge,)).fetchone(),
-                        now, judge['id'])}}
-        if route == ('POST', '/api/judge-timer'):
-            stage, duration, action = (body.get(key) for key in ('stage', 'durationSeconds', 'action'))
-            if 'action' not in body and type(body.get('start')) is bool:
-                action = 'start' if body['start'] else 'save'
-            if stage not in QUEUE_STAGES or action not in ('start', 'save', 'pause', 'resume', 'reset'):
-                raise RequestError('計時器操作有誤。')
-            if action in ('start', 'save') and (type(duration) is not int or not 1 <= duration <= MAX_TIMER_SECONDS):
-                raise RequestError('請設定 1 秒至 99 分 59 秒的計時長度。')
-            if stage != stage_of_judge:
-                raise RequestError('請使用這組計時器對應的考官入口。', 403)
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                if not db.execute('SELECT 1 FROM judges WHERE token=?', (token,)).fetchone():
-                    raise RequestError('請先選擇考官編號及填寫姓名。', 401)
-                timer = db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone()
-                if not timer['enabled']:
-                    raise RequestError('這組計時器已關閉。', 409)
-                now = time.time_ns() // 1_000_000
-                running = timer['ends_at'] > now
-                paused = timer['paused_ms']
-                starting_new = action == 'start' and not running and not paused
-                if timer['owner_judge'] not in (None, judge['id']) and not starting_new:
-                    raise RequestError('只有開始這一輪的考官可以操作計時器。', 403)
-                if action == 'reset':
-                    db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=0, owner_judge=NULL WHERE stage=?', (stage,))
-                elif action == 'pause' and running:
-                    db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=? WHERE stage=?',
-                               (timer['ends_at'] - now, stage))
-                elif action == 'resume' and paused:
-                    db.execute('UPDATE judge_timers SET ends_at=?, paused_ms=0 WHERE stage=?',
-                               (now + paused, stage))
-                elif action in ('start', 'save'):
-                    if not running and not paused:
-                        db.execute('UPDATE judge_timers SET duration_seconds=?, ends_at=?, owner_judge=? WHERE stage=?',
-                                   (duration, now + duration * 1000 if starting_new else 0,
-                                    judge['id'] if starting_new else None, stage))
-                    elif action == 'save':
-                        raise RequestError('請在本輪結束或重置後修改時間。', 409)
-                return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone(),
-                                          now, judge['id'])
+                        now)}}
         if photo_path:
             return self.photo(db, int(photo_path[1]), token, body)
         if route == ('GET', '/api/roster'):
@@ -988,7 +947,7 @@ class Handler(BaseHTTPRequestHandler):
                     'SELECT applicant, note FROM interview_notes WHERE judge=?', (judge['id'],))}
                 golden = None
             else:
-                reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
+                reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': ranked_notes(json.loads(row['notes']))}
                            for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
                 golden = db.execute('SELECT applicant FROM golden_votes WHERE judge=?', (judge['id'],)).fetchone()
             visibility = questionnaire_visibility(db)
@@ -1022,10 +981,14 @@ class Handler(BaseHTTPRequestHandler):
             type(score) is not int or not 1 <= score <= self.server.score_max for score in scores
         ):
             raise RequestError(f'五項分數都必須填寫 1 至 {self.server.score_max} 的整數。')
-        if not isinstance(notes, list) or len(notes) != len(NOTES) or any(
+        if not isinstance(notes, list) or len(notes) not in (len(NOTES) - 1, len(NOTES)) or any(
             not isinstance(note, str) or len(note) > 1000 for note in notes
         ):
             raise RequestError('每個評語欄位最多 1000 字。')
+        notes = ranked_notes(notes)
+        if notes[3] and (notes[3] not in ADMISSION_VOICES or not notes[2] or
+                         notes[3].replace(' ', '').lower() == ''.join(notes[2].split()).lower()):
+            raise RequestError('請先選擇第一順位，兩個順位須為不同聲部。')
         golden = body.get('golden', False)
         if type(golden) is not bool:
             raise RequestError('Golden 選項格式有誤。')
@@ -1056,9 +1019,44 @@ class Handler(BaseHTTPRequestHandler):
             rows = db.execute(columns + 'ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
         else:
             rows = db.execute(columns + 'WHERE id<? ORDER BY id DESC LIMIT ?', (before, limit)).fetchall()
-        entries = [dict(row) | {'scores': json.loads(row['scores']), 'notes': json.loads(row['notes'])}
+        entries = [dict(row) | {'scores': json.loads(row['scores']), 'notes': ranked_notes(json.loads(row['notes']))}
                    for row in rows[:REVIEW_LOG_PAGE_SIZE]]
         return {'entries': entries, 'nextBefore': entries[-1]['id'] if len(rows) == limit else None}
+
+    def update_timer(self, db, body):
+        stage, duration, action = (body.get(key) for key in ('stage', 'durationSeconds', 'action'))
+        if 'action' not in body and type(body.get('start')) is bool:
+            action = 'start' if body['start'] else 'save'
+        if stage not in QUEUE_STAGES or action not in ('start', 'save', 'pause', 'resume', 'reset'):
+            raise RequestError('計時器操作有誤。')
+        if action in ('start', 'save') and (type(duration) is not int or not 1 <= duration <= MAX_TIMER_SECONDS):
+            raise RequestError('請設定 1 秒至 99 分 59 秒的計時長度。')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            timer = db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone()
+            if not timer['enabled']:
+                raise RequestError('這組計時器已關閉。', 409)
+            now = time.time_ns() // 1_000_000
+            running = timer['ends_at'] > now
+            paused = timer['paused_ms']
+            starting_new = action == 'start' and not running and not paused
+            if action == 'reset':
+                db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=0, owner_judge=NULL WHERE stage=?', (stage,))
+            elif action == 'pause' and running:
+                db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=? WHERE stage=?',
+                           (timer['ends_at'] - now, stage))
+            elif action == 'resume' and paused:
+                db.execute('UPDATE judge_timers SET ends_at=?, paused_ms=0 WHERE stage=?',
+                           (now + paused, stage))
+            elif action in ('start', 'save'):
+                if not running and not paused:
+                    db.execute('UPDATE judge_timers SET duration_seconds=?, ends_at=?, owner_judge=NULL WHERE stage=?',
+                               (duration, now + duration * 1000 if starting_new else 0,
+                                stage))
+                elif action == 'save':
+                    raise RequestError('請在本輪結束或重置後修改時間。', 409)
+            return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone(),
+                                      now)
 
     def save_interview_note(self, db, applicant, token, note):
         if not isinstance(note, str) or not 1 <= len(note.strip()) <= 1000 or '\x00' in note:
@@ -1104,8 +1102,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def save_questionnaire_supplement(self, db, session, body):
         content, previous = body.get('supplement'), body.get('previous')
-        if not isinstance(content, str) or len(content) > MAX_SUPPLEMENT_LENGTH or '\x00' in content:
-            raise RequestError('補充說明最多 2,000 字。')
+        if not isinstance(content, str) or len(content.encode('utf-16-le', errors='surrogatepass')) // 2 > MAX_SUPPLEMENT_LENGTH or '\x00' in content:
+            raise RequestError(f'補充說明最多 {MAX_SUPPLEMENT_LENGTH:,} 字。')
         if not isinstance(previous, str):
             raise RequestError('請重新載入問卷後再儲存。')
         content = content.strip()
@@ -1282,17 +1280,25 @@ class Handler(BaseHTTPRequestHandler):
                 if type(number) is not int or number not in people or number == current:
                     raise RequestError('這位應試者目前無法加入佇列。', 409)
                 if action == 'rejoin':
-                    if number in progress['completed']:
-                        progress['completed'].remove(number)
-                    elif str(number) not in skipped:
-                        raise RequestError('這位應試者已在候位佇列。', 409)
-                    skipped.pop(str(number), None)
-                elif str(number) in skipped and skipped[str(number)] is None:
-                    skipped[str(number)] = progress['calls'] + 2
+                    if number not in progress['completed']:
+                        raise RequestError('這位應試者須從過號名單插入候位，或已在候位佇列。', 409)
+                    progress['completed'].remove(number)
                 else:
-                    raise RequestError('這位應試者目前無須確認回場。', 409)
+                    if str(number) not in skipped or skipped[str(number)] is not None:
+                        raise RequestError('這位應試者目前無法從過號名單插入。', 409)
+                    if 'before' not in body or (body['before'] is not None and type(body['before']) is not int):
+                        raise RequestError('請選擇插入位置。')
+                    before = body['before']
+                    order = queue_order(people, current, progress)
+                    if before is not None and before not in order:
+                        raise RequestError('插入位置已變更，請重新選擇。', 409)
+                    order.insert(len(order) if before is None else order.index(before), number)
+                    for offset, candidate in enumerate(order):
+                        if str(candidate) in skipped:
+                            skipped[str(candidate)] = progress['calls'] + offset
             else:
-                upcoming = queue_next(people, current, progress)
+                order = queue_order(people, current, progress)
+                upcoming = order[0] if order else None
                 if action == 'skip':
                     if current not in people:
                         raise RequestError('目前沒有可過號的應試者。', 409)

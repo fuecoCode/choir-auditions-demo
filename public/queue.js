@@ -57,16 +57,22 @@ function render() {
   setText(numberDisplay, cancelled ? '已取消面試' : format(own, applicantQueue ? '尚未報到' : '—'));
   for (const stage of stages) {
     const queue = snapshot?.[stage];
-    setText(document.getElementById(stage + '-current'), format(queue?.current, queue ? '尚未叫號' : '—'));
+    const current = document.getElementById(stage + '-current');
+    const called = !cancelled && own != null && queue?.current === own;
+    setText(current, format(queue?.current, queue ? '尚未叫號' : '—') + (called ? ' · 輪到您了' : ''));
+    current.closest('.queue-card').classList.toggle('is-called', called);
     const waiting = queue?.waiting ?? (queue?.next != null ? [queue.next] : []);
     renderWaiting(stage, queue, waiting);
     const position = waiting.indexOf(own) + 1;
+    const next = !cancelled && !called && position === 1;
+    current.closest('.queue-card').classList.toggle('is-next', next);
     const note = document.getElementById(stage + '-note');
     const text = cancelled || own == null || !queue ? '' :
-      queue.current === own ? '輪到您了，請前往' + (stage === 'interview' ? '面試' : '試唱') + '區。' :
-      position === 1 ? '下一位是您，請準備。' :
+      called ? '輪到您了，請前往' + (stage === 'interview' ? '面試' : '試唱') + '區。' :
+      next ? '下一位是您，請準備。' :
       position ? '您目前預計排在第 ' + position + ' 位。' : '';
-    note.hidden = !text;
+    note.classList.toggle('is-called', called);
+    note.classList.toggle('is-next', next);
     setText(note, text);
   }
 }
@@ -80,7 +86,7 @@ document.querySelector('#number-form').onsubmit = event => {
   event.preventDefault();
   const entered = parseNumber(numberInput.value);
   if (entered == null) {
-    numberInput.setCustomValidity('請輸入大於零的應試編號。');
+    numberInput.setCustomValidity('請輸入大於零的叫號號碼。');
     numberInput.reportValidity();
     return;
   }
