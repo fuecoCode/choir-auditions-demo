@@ -13,13 +13,22 @@
   </div></header>
   <main class="home">
     <h1>招生系統</h1>
-    <div class="home-grid">
-      <a class="action-link primary" href="/applicant/">面試者請進</a>
-      <a class="action-link primary" href="/staff">工作人員請進</a>
-      <a class="action-link primary" href="/judge?stage=audition">試唱考官入口</a>
-      <a class="action-link primary" href="/judge?stage=interview">面試考官入口</a>
-    </div>
-    <small class="muted">版本 v1.22.0</small>
+    <section class="home-applicant" aria-labelledby="applicant-entry">
+      <div>
+        <h2 id="applicant-entry">面試者</h2>
+        <p>登入查看報到與叫號資訊。</p>
+      </div>
+      <a class="action-link primary" href="/applicant/">面試者入口 <span aria-hidden="true">→</span></a>
+    </section>
+    <section class="home-staff" aria-labelledby="staff-entry">
+      <h2 id="staff-entry">工作人員與考官</h2>
+      <div class="home-grid">
+        <a class="action-link" href="/staff">工作人員入口 <span aria-hidden="true">→</span></a>
+        <a class="action-link" href="/judge?stage=audition">試唱考官入口 <span aria-hidden="true">→</span></a>
+        <a class="action-link" href="/judge?stage=interview">面試考官入口 <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+    <small class="muted">版本 v1.22.1</small>
   </main>
 </body>
 </html>

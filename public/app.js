@@ -29,6 +29,8 @@ const heading = (title, subtitle) => element('div', {},
   config.demo ? element('small', { textContent: '展示模式 · 虛構資料' }) : null,
   element('h1', { textContent: title }),
   element('p', { className: 'muted', textContent: [config.event?.name, subtitle].filter(Boolean).join(' · ') }));
+const fieldGroup = (title, ...children) => element('fieldset', { className: 'review-group stack' },
+  element('legend', {}, title), children);
 const panel = (...children) => element('section', { className: 'panel' }, children);
 const label = (text, control) => element('label', {}, text, control);
 const button = (text, onclick, className = '') => element('button', {
@@ -679,21 +681,22 @@ function showReview(judge, person, goldenPerson) {
     dirty = false;
     notify('評分已儲存');
     await show();
-  }, element('div', { className: 'scores' }, scores.map((field, i) => label(config.items[i], field))),
-  total, element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
-  element('div', { className: 'range' }, label(config.notes[2], firstVoice), label(config.notes[3], secondVoice)),
-  ...comments.map((field, i) => label(config.notes[i + 4], field)),
-  save);
+  }, fieldGroup('分數（每項 1–' + config.max + ' 分）',
+    element('div', { className: 'scores' }, scores.map((field, i) => label(config.items[i], field))), total),
+  fieldGroup('音域與聲部',
+    element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
+    element('div', { className: 'range' }, label(config.notes[2], firstVoice), label(config.notes[3], secondVoice))),
+  comments.length ? fieldGroup('評語', ...comments.map((field, i) => label(config.notes[i + 4], field))) : null,
+  element('div', { className: 'row review-actions' }, save));
   function updateTotal() {
     const ready = scores.every(field => field.validity.valid);
     total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +
-      ' / ' + config.max * scores.length : '填完五項後顯示合計';
+      ' / ' + config.max * scores.length : '填完各項後顯示合計';
   }
   form.oninput = () => { dirty = true; updateTotal(); };
   updateTotal();
 
-  showJudgeForm(judge, person, panel(element('h2', {}, '考官評分'),
-    element('p', { className: 'muted' }, '音域測試、自選曲、視譜、節奏感。每項 1–' + config.max + ' 分。'), form), goldenPanel);
+  showJudgeForm(judge, person, panel(element('h2', {}, '考官評分'), form), goldenPanel);
 }
 
 function readOnlySupplement(content) {
@@ -704,10 +707,13 @@ function showJudgeForm(judge, person, formPanel, goldenPanel) {
   const photo = photoSection(person, 'photos/' + person.id, judgeToken);
   const supplement = readOnlySupplement(person.supplement);
   const notice = button('有現場補充資訊 · 查看第五部分', () => {
+    questionnaire.open = true;
     supplement.open = true;
     supplement.querySelector('summary').focus();
     supplement.scrollIntoView({ block: 'nearest' });
   }, 'supplement-link');
+  const questionnaire = element('details', { className: 'judge-questionnaire' },
+    element('summary', {}, '查看報名問卷'), renderQuestionnaire(person.answers, supplement));
   notice.hidden = !person.supplement;
   function updateSupplements(supplements) {
     const text = supplements[person.id] ?? '';
@@ -718,11 +724,9 @@ function showJudgeForm(judge, person, formPanel, goldenPanel) {
   }
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
     heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(updateSupplements),
-    notice,
-    element('div', { className: 'columns' },
-      element('div', {}, panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers, supplement))),
-      formPanel),
-    goldenPanel ? element('div', { className: 'golden-footer' }, goldenPanel) : '');
+    element('div', { className: 'columns judge-review' },
+      panel(element('h2', {}, '應試資料'), photo, notice, questionnaire),
+      element('div', {}, formPanel, goldenPanel)));
 }
 
 async function enterStaff(password) {
@@ -816,7 +820,7 @@ function download(filename, rows) {
 function queueControls(queues) {
   const queueLink = element('a', { href: '/queue', target: '_blank', rel: 'noopener', className: 'right' }, '開啟應試者叫號頁');
   const heading = element('div', { className: 'row' }, element('h2', {}, '現場叫號'), queueLink);
-  const status = element('p', { role: 'status', className: 'muted' });
+  const status = element('p', { role: 'status', className: 'muted queue-control-status' });
   const grid = element('div', { className: 'queue-grid' });
   const controls = panel(heading, status, grid);
   const format = person => person ? number(person.number) + ' 號 · ' + person.name : '—';
@@ -826,6 +830,17 @@ function queueControls(queues) {
   const actionNames = { advance: '下一位', skip: '過號', return: '插入過號', rejoin: '重新加入佇列' };
   const rejoinSelection = {};
   const insertSelection = {};
+  const queueDetails = {};
+
+  function queueDisclosure(stage, key, title, ...content) {
+    const id = stage + '-' + key;
+    const details = element('details', { className: 'queue-disclosure', open: queueDetails[id] ?? false },
+      element('summary', {}, title), content);
+    details.ontoggle = () => {
+      if (details.isConnected) queueDetails[id] = details.open;
+    };
+    return details;
+  }
 
   async function change(stage, action, applicant, before) {
     const revision = queues[stage].revision;
@@ -897,15 +912,16 @@ function queueControls(queues) {
       event.preventDefault();
       if (!busy && choices.value) change(stage, 'rejoin', Number(choices.value));
     };
-    return element('section', { className: 'queue-stage' }, element('h3', {}, title),
-      element('p', { className: 'summary' }, '目前 ' + format(queue.current)),
+    return element('section', { className: 'queue-stage staff-queue-stage' }, element('h3', {}, title),
+      element('dl', { className: 'queue-at-a-glance' },
+        element('div', {}, element('dt', {}, '目前叫號'), element('dd', {}, format(queue.current))),
+        element('div', {}, element('dt', {}, '下一位'), element('dd', {}, format(queue.next)))),
       element('div', { className: 'row' }, advance, skip, undo),
-      element('h4', {}, '預計候位順序'),
-      waiting.length ? element('ol', { className: 'queue-order' }, waiting.map(person => element('li', {}, format(person))))
-        : element('p', { className: 'muted' }, '目前沒有候位人員。'),
-      queue.skipped.length ? element('h4', {}, '過號名單') : null,
-      queue.skipped.length ? insertForm : null,
-      rejoinable.length ? rejoinForm : null);
+      queueDisclosure(stage, 'waiting', '候位順序（' + waiting.length + '）',
+        waiting.length ? element('ol', { className: 'queue-order' }, waiting.map(person => element('li', {}, format(person))))
+          : element('p', { className: 'muted' }, '目前沒有候位人員。')),
+      queue.skipped.length ? queueDisclosure(stage, 'skipped', '插入過號（' + queue.skipped.length + '）', insertForm) : null,
+      rejoinable.length ? queueDisclosure(stage, 'rejoin', '重新加入佇列（' + rejoinable.length + '）', rejoinForm) : null);
   }
 
   function render() {
@@ -956,7 +972,9 @@ function judgeSlotControls(stage, judgeCount) {
 
 function adminSections(sections, onActivate) {
   const nav = element('nav', { className: 'admin-nav', ariaLabel: '招生管理功能' });
-  const pages = element('div');
+  const pages = element('div', { className: 'admin-pages' });
+  const mobileSelect = element('select', { onchange: event => activate(event.target.value) },
+    sections.map(([id, title]) => option(id, title)));
   const tabs = sections.map(([id, title, ...content]) => {
     const page = element('section', { id: 'admin-' + id, ariaLabel: title }, content);
     const control = button(title, () => activate(id));
@@ -964,7 +982,7 @@ function adminSections(sections, onActivate) {
     return { id, page, control };
   });
   function activate(section) {
-    adminSection = section;
+    adminSection = mobileSelect.value = section;
     sessionStorage.setItem('choir-admin-section', section);
     for (const { id, page, control } of tabs) {
       page.hidden = id !== section;
@@ -975,7 +993,9 @@ function adminSections(sections, onActivate) {
   nav.append(...tabs.map(({ control }) => control));
   pages.append(...tabs.map(({ page }) => page));
   activate(tabs.some(({ id }) => id === adminSection) ? adminSection : tabs[0].id);
-  return [nav, pages];
+  const mobileNav = label('管理功能', mobileSelect);
+  mobileNav.className = 'admin-mobile-nav';
+  return element('div', { className: 'admin-layout' }, nav, mobileNav, pages);
 }
 
 function staffTimers(eventId) {
@@ -1430,11 +1450,12 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     element('p', { className: 'muted' }, '各項取納入計分的評分平均，綜合分數為各項平均相加。有計分即可排名，同分並列。評齊進度以已登記考官為準，Golden 與聲部票數按原始紀錄計算，每個聲部順位各計一票。'),
     element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
     exclusionControls,
-    element('section', { className: 'total-chart', ariaLabel: '分數比較' },
-      element('div', { className: 'row' }, chartTitle, chartScale), chart),
     table.controls, table.content, element('div', { className: 'row metrics' },
       button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
-      button('下載全部考官明細', downloadAll)));
+      button('下載全部考官明細', downloadAll)),
+    element('details', { className: 'score-chart-disclosure' }, element('summary', {}, '查看分數比較圖'),
+      element('section', { className: 'total-chart', ariaLabel: '分數比較' },
+        element('div', { className: 'row' }, chartTitle, chartScale), chart)));
   const reviewLog = resultsUnlocked ? reviewLogPanel(eventId) : null;
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions), detail]
@@ -1444,8 +1465,8 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     ['review-log', '評分紀錄', reviewLog ? reviewLog.section :
       resultsUnlockPanel('評分紀錄', '本場測試結束後，輸入招生操作密碼即可查閱歷次送出的評分。')],
     ['queue', '現場叫號', queueControls(queues), timerSection],
-    ['roster', '應試名單', panel(importer), questionnaireSettings(questionnaireFields),
-      applicantRosterPanel(applicants)],
+    ['roster', '應試名單', applicantRosterPanel(applicants),
+      panel(importer), questionnaireSettings(questionnaireFields)],
     ['judges', '考官管理',
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       panel(devices)],
@@ -1465,7 +1486,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
         }
       }) : null,
       button('退出管理', clearStaffSession, 'right')),
-    ...sections);
+    sections);
 }
 
 if (workspace === 'admin') window.addEventListener('hashchange', () => { if (access) show(); });
