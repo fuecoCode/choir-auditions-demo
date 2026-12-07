@@ -235,8 +235,9 @@ async function initQuestionnaire() {
     const photo = document.querySelector('#applicant-photo');
     photo.replaceChildren(photoSection(applicant, 'applicant-photo', token, { cameraFacing: 'user' }));
     const answers = document.querySelector('#applicant-answers');
+    const openIndex = applicant.queueNumber == null && !applicant.cancelled ? 0 : null;
     answers.replaceChildren(renderQuestionnaire(applicant.answers, setupSupplement(applicant, token, login),
-      { openFirst: false }));
+      { openIndex }));
     document.querySelector('#applicant-details').hidden = false;
     status.textContent = '';
     void refreshCall();

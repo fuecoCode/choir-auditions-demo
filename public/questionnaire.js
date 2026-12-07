@@ -38,7 +38,7 @@ function supplementSection(content) {
   return section;
 }
 
-function renderQuestionnaire(answers, supplement, { openFirst = false } = {}) {
+function renderQuestionnaire(answers, supplement, { openFirst = false, openIndex = null } = {}) {
   const container = document.createElement('div');
   container.className = 'questionnaire';
   if (!answers.length) {
@@ -48,10 +48,11 @@ function renderQuestionnaire(answers, supplement, { openFirst = false } = {}) {
     if (supplement) container.append(supplement);
     return container;
   }
+  const defaultOpenIndex = openIndex ?? (openFirst ? 0 : null);
   const sections = questionnaireSections(answers, ([question]) => question);
   for (const [index, [title, entries]] of sections.entries()) {
     const section = document.createElement('details');
-    section.open = openFirst && index === 0;
+    section.open = defaultOpenIndex === index;
     const summary = document.createElement('summary');
     summary.textContent = title;
     const list = document.createElement(entries.length ? 'dl' : 'p');

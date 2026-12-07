@@ -781,8 +781,10 @@ function showJudgeForm(judge, person, formPanel, goldenPanel) {
     supplement.querySelector('summary').focus();
     supplement.scrollIntoView({ block: 'nearest' });
   }, 'supplement-link');
+  const defaultOpenIndex = judge.stage === 'audition' ? 1 : judge.stage === 'interview' ? 0 : null;
   const questionnaire = element('details', { className: 'judge-questionnaire' },
-    element('summary', {}, '查看報名問卷'), renderQuestionnaire(person.answers, supplement));
+    element('summary', {}, '查看報名問卷'),
+    renderQuestionnaire(person.answers, supplement, { openIndex: defaultOpenIndex }));
   notice.hidden = !person.supplement;
   function updateSupplements(supplements) {
     const text = supplements[person.id] ?? '';
