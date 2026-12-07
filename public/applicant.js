@@ -94,6 +94,7 @@ function initLogin() {
   clear.onclick = () => {
     form.reset();
     rememberInputs();
+    status.classList.remove('is-error');
     status.textContent = '';
     nameInput.focus();
   };
@@ -101,6 +102,7 @@ function initLogin() {
   form.onsubmit = async event => {
     event.preventDefault();
     rememberInputs();
+    status.classList.remove('is-error');
     status.textContent = '登入中…';
     submit.disabled = clear.disabled = true;
     try {
@@ -109,10 +111,12 @@ function initLogin() {
         body: JSON.stringify({ name: nameInput.value, phone: phoneInput.value }), cache: 'no-store',
       });
       if (response.status === 401) {
+        status.classList.add('is-error');
         status.textContent = '姓名或手機號碼不符。請使用報名時填寫的資料。';
         return;
       }
       if (response.status === 429) {
+        status.classList.add('is-error');
         status.textContent = '驗證次數過多，請稍等一分鐘再試。';
         return;
       }
@@ -121,6 +125,7 @@ function initLogin() {
       sessionStorage.setItem(sessionKey, token);
       location.replace(destination);
     } catch {
+      status.classList.add('is-error');
       status.textContent = '暫時無法登入，請確認瀏覽器允許此網站儲存資料後再試。';
     } finally {
       submit.disabled = clear.disabled = false;
@@ -160,6 +165,8 @@ async function initQuestionnaire() {
     function showCheckIn(queueNumber, cancelled) {
       checkIn.hidden = guide.hidden = cancelled || queueNumber != null;
       if (cancelled || queueNumber == null) showCall('');
+      checkInStatus.classList.toggle('is-cancelled', Boolean(cancelled));
+      checkInStatus.classList.toggle('is-pending', !cancelled && queueNumber == null);
       const message = cancelled ? '已取消面試。' : queueNumber == null ? '尚未報到' :
         '報到完成，您的號碼是 ' + String(queueNumber).padStart(2, '0') + ' 號。';
       if (checkInStatus.textContent !== message) checkInStatus.textContent = message;

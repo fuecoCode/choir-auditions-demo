@@ -181,7 +181,7 @@ function photoSection(person, path, token, { readOnly = false, eventId, cameraFa
   }
   refresh();
   return element('div', { className: 'photo-section' }, zoom, empty, dialog,
-    element('div', {}, element('strong', {}, '應試者照片'),
+    element('div', {}, element('strong', { className: 'photo-title' }, '應試者照片'),
       element('div', { className: 'row photo-actions' }, take, pick, reload), status, originalLink, camera, gallery));
 }
 

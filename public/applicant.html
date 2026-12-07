@@ -2,7 +2,8 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f4ef">
   <meta name="robots" content="noindex, nofollow">
   <meta name="referrer" content="no-referrer">
   <title>面試者首頁 · G 大調合唱團</title>
@@ -10,28 +11,33 @@
   <script src="/applicant.js" defer></script>
 </head>
 <body>
-  <header><div class="bar">
-    <a class="brand" href="/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
-    <nav class="site-nav" aria-label="面試者導覽">
-      <a href="/applicant/" aria-current="page">面試者首頁</a>
-    </nav>
-  </div></header>
+  <header>
+    <div class="bar">
+      <a class="brand" href="/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
+      <nav class="site-nav" aria-label="面試者導覽">
+        <a href="/applicant/" aria-current="page">面試者首頁</a>
+      </nav>
+    </div>
+  </header>
   <main class="queue-page">
-    <h1>面試者首頁</h1>
+    <div class="page-heading">
+      <h1>面試者登入</h1>
+      <p class="page-subtitle">輸入報名資料以核對問卷、報到取號並查看叫號。</p>
+    </div>
     <section class="panel applicant-card narrow">
-      <h2>面試者登入</h2>
+      <h2>身分驗證</h2>
       <form id="applicant-form" class="stack">
         <label>報名姓名或暱稱
-          <input id="applicant-input-name" required maxlength="200" autocomplete="name">
+          <input id="applicant-input-name" required maxlength="200" autocomplete="name" placeholder="請輸入報名時填寫的稱呼">
         </label>
         <label>報名手機號碼
-          <input id="applicant-phone" type="tel" required maxlength="40" autocomplete="tel">
+          <input id="applicant-phone" type="tel" inputmode="tel" required maxlength="40" autocomplete="tel" placeholder="例如：0912345678">
         </label>
-        <div class="row">
+        <div class="applicant-login-actions">
           <button class="primary" type="submit">登入</button>
           <button id="applicant-clear" type="button">清除已記住的資料</button>
         </div>
-        <small>此瀏覽器會記住姓名與手機號碼。使用共用裝置時，可在登出後清除。</small>
+        <p class="applicant-note">此瀏覽器會記住姓名與手機號碼方便再次進入。使用共用裝置時，請在登出後按上方按鈕清除。</p>
       </form>
       <p id="applicant-status" role="status"></p>
       <a id="applicant-questionnaire-link" href="/applicant/questionnaire/" hidden>我的問卷</a>

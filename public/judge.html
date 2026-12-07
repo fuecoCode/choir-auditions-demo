@@ -2,8 +2,8 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f7f4">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f4ef">
   <title>考官首頁 · G 大調合唱團</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/photo.js" defer></script>
@@ -11,15 +11,19 @@
   <script src="/app.js" defer></script>
 </head>
 <body data-workspace="judge">
-  <header><div class="bar">
-    <a class="brand" href="/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
-    <span class="staff-area-label">考官專區</span>
-  </div></header>
+  <header>
+    <div class="bar">
+      <a class="brand" href="/"><span class="mark" aria-hidden="true">♫</span> G 大調合唱團</a>
+      <div class="header-meta">
+        <span class="staff-area-label">考官專區</span>
+        <nav id="staff-nav" aria-label="考官導覽" hidden>
+          <button id="staff-logout" type="button">登出並釋放裝置</button>
+        </nav>
+      </div>
+    </div>
+  </header>
   <main>
-    <nav id="staff-nav" aria-label="考官導覽" hidden>
-      <button id="staff-logout">登出並釋放裝置</button>
-    </nav>
-    <div id="app"><p>載入中…</p></div>
+    <div id="app"><p class="muted">載入中…</p></div>
   </main>
   <div id="announcement" role="status" aria-live="polite"></div>
 </body>

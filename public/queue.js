@@ -36,11 +36,12 @@ function setText(node, value) {
 function renderWaiting(stage, queue, waiting) {
   const list = document.getElementById(stage + '-waiting');
   const empty = document.getElementById(stage + '-empty');
-  const key = waiting.join(',');
+  const key = waiting.join(',') + '|' + (own ?? '');
   if (list.dataset.numbers !== key) {
     list.replaceChildren(...waiting.map(number => {
       const item = document.createElement('li');
       item.textContent = format(number);
+      if (!cancelled && own != null && number === own) item.classList.add('is-self');
       return item;
     }));
     list.dataset.numbers = key;
@@ -54,6 +55,7 @@ function render() {
   const event = document.querySelector('#queue-event');
   setText(event, snapshot?.event?.name ?? '');
   event.hidden = !event.textContent;
+  document.querySelector('#ticket-panel')?.classList.toggle('is-cancelled', cancelled);
   setText(numberDisplay, cancelled ? '已取消面試' : format(own, applicantQueue ? '尚未報到' : '—'));
   for (const stage of stages) {
     const queue = snapshot?.[stage];
