@@ -1002,7 +1002,7 @@ function judgeReviewDetails(judges, applicants) {
     const title = number(id) + ' 號考官' + (name ? ' · ' + name : '');
     return element('details', { className: 'judge-detail' },
       element('summary', {}, element('strong', {}, title), element('small', {}, ' · ' + rows.length + ' 筆評分')),
-      dataTable(headers, rows, ['總評', '備註']),
+      dataTable(headers, rows, ['總評', '備註'], 'applicant-name-table'),
       element('div', { className: 'row metrics' },
         button('下載 ' + number(id) + ' 號考官明細', () =>
           download('考官' + number(id) + '評分明細.csv', [headers, ...rows]))));
@@ -1037,7 +1037,7 @@ function reviewLogPanel(eventId) {
       const rows = entries.map(entry => [entry.submittedAt, number(entry.judge) + ' · ' + entry.judgeName,
         number(entry.applicant) + ' · ' + entry.applicantName, ...entry.scores,
         entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes]);
-      content.replaceChildren(...(rows.length ? [dataTable(headers, rows, ['總評', '備註'])] : []));
+      content.replaceChildren(...(rows.length ? [dataTable(headers, rows, ['總評', '備註'], 'review-log-table')] : []));
       older.hidden = !nextBefore;
       status.textContent = rows.length ? '已顯示 ' + rows.length + ' 筆評分紀錄。' : '尚未收到評分紀錄。';
     } catch (error) {
@@ -1112,7 +1112,8 @@ function interviewNotesPanel(judges, applicants, notes) {
     [number(applicant), people.get(applicant) ?? '', number(judge), names.get(judge) ?? '', note, updated]);
   const displayRows = rows.map(([id, name, ...rest]) => [id, questionnaireLink(Number(id), name), ...rest]);
   return panel(element('h2', {}, '面談紀錄'),
-    rows.length ? dataTable(headers, displayRows, ['面談內容']) : element('p', {}, '尚未收到面談紀錄。'),
+    rows.length ? dataTable(headers, displayRows, ['面談內容'], 'applicant-name-table')
+      : element('p', {}, '尚未收到面談紀錄。'),
     rows.length ? button('下載面談紀錄', () => download('面談紀錄.csv', [headers, ...rows])) : null);
 }
 
