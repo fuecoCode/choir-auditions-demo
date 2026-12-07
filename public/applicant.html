@@ -22,22 +22,19 @@
   <main class="queue-page">
     <div class="page-heading">
       <h1>面試者登入</h1>
-      <p class="page-subtitle">輸入報名資料以核對問卷、報到取號並查看叫號。</p>
+      <p class="page-subtitle">輸入報名時的手機號碼或電子郵件（擇一），即可核對問卷、報到取號並查看叫號。</p>
     </div>
     <section class="panel applicant-card narrow">
       <h2>身分驗證</h2>
       <form id="applicant-form" class="stack">
-        <label>報名姓名或暱稱
-          <input id="applicant-input-name" required maxlength="200" autocomplete="name" placeholder="請輸入報名時填寫的稱呼">
-        </label>
-        <label>報名手機號碼
-          <input id="applicant-phone" type="tel" inputmode="tel" required maxlength="40" autocomplete="tel" placeholder="例如：0912345678">
+        <label>報名手機號碼或電子郵件
+          <input id="applicant-contact" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" required maxlength="254" placeholder="例如：0912345678 或 name@example.com">
         </label>
         <div class="applicant-login-actions">
           <button class="primary" type="submit">登入</button>
           <button id="applicant-clear" type="button">清除已記住的資料</button>
         </div>
-        <p class="applicant-note">此瀏覽器會記住姓名與手機號碼方便再次進入。使用共用裝置時，請在登出後按上方按鈕清除。</p>
+        <p class="applicant-note">此瀏覽器會記住輸入的登入資料方便再次進入。使用共用裝置時，請在登出後按上方按鈕清除。</p>
       </form>
       <p id="applicant-status" role="status"></p>
       <a id="applicant-questionnaire-link" href="/applicant/questionnaire/" hidden>我的問卷</a>

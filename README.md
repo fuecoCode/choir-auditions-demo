@@ -85,7 +85,7 @@ Render 執行 Python 網站和 API，Supabase PostgreSQL 保存名單、評分�
 
 - `/` 為首頁，分別提供面試者、考官與工作人員入口。
 - `/staff` 為工作人員區，使用管理密碼。 `/judge` 為考官區，使用考官密碼，驗證後再選編號和姓名報到。本機優先使用 `data/passwords.json`。未設定時可用 `CHOIR_ADMIN_KEY` 與 `CHOIR_JUDGE_PASSWORD`（正式模式），正式模式仍缺值則啟動時產生並顯示隨機密碼。本機使用 `--demo` 時，未另外設定的管理與考官密碼皆為 `demo`。從舊版本升級時，舊考官裝置需重新報到，既有評分會保留。
-- `/applicant/` 為面試者登入首頁。用報名時的姓名或暱稱與手機號碼登入。展示範例是 `晨安`、`0000000001`。登入後可切換獨立的 `/applicant/questionnaire/` 問卷回覆頁與 `/applicant/queue/` 叫號頁。面試者可查閱自己在後台設定為顯示的問卷回覆。若啟動時指定 `--applicant-fields data/applicant-fields.json`，面試者可查閱的欄位也須列在該檔案的題目標題 JSON 陣列中。正式版會限制短時間內的查閱嘗試次數。
+- `/applicant/` 為面試者登入首頁。用報名時的手機號碼或電子郵件（擇一）登入。展示範例是 `0000000001` 或 `chen-an@example.com`。登入後可切換獨立的 `/applicant/questionnaire/` 問卷回覆頁與 `/applicant/queue/` 叫號頁。面試者可查閱自己在後台設定為顯示的問卷回覆。若啟動時指定 `--applicant-fields data/applicant-fields.json`，面試者可查閱的欄位也須列在該檔案的題目標題 JSON 陣列中。正式版會限制短時間內的查閱嘗試次數。
 
 招生管理分為「評分總表」、「面談紀錄」、「現場叫號」、「應試名單」、「考官管理」。各分頁包含對應的明細與下載、兩關叫號、名單和 CSV 匯入，以及名額和裝置管理。面試者首頁提供自己的問卷和現場叫號入口。
 

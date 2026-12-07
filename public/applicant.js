@@ -64,8 +64,7 @@ function setupSupplement(applicant, token, login) {
 }
 
 function initLogin() {
-  const nameInput = document.querySelector('#applicant-input-name');
-  const phoneInput = document.querySelector('#applicant-phone');
+  const contactInput = document.querySelector('#applicant-contact');
   const submit = form.querySelector('button[type="submit"]');
   const clear = document.querySelector('#applicant-clear');
   const destination = document.querySelector('#applicant-questionnaire-link').href;
@@ -77,15 +76,14 @@ function initLogin() {
 
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (typeof saved?.name === 'string') nameInput.value = saved.name;
-    if (typeof saved?.phone === 'string') phoneInput.value = saved.phone;
+    const remembered = saved?.contact ?? saved?.phone;
+    if (typeof remembered === 'string') contactInput.value = remembered;
   } catch {}
 
   function rememberInputs() {
     try {
-      const name = nameInput.value;
-      const phone = phoneInput.value;
-      if (name || phone) localStorage.setItem(storageKey, JSON.stringify({ name, phone }));
+      const contact = contactInput.value;
+      if (contact) localStorage.setItem(storageKey, JSON.stringify({ contact }));
       else localStorage.removeItem(storageKey);
     } catch {}
   }
@@ -96,7 +94,7 @@ function initLogin() {
     rememberInputs();
     status.classList.remove('is-error');
     status.textContent = '';
-    nameInput.focus();
+    contactInput.focus();
   };
 
   form.onsubmit = async event => {
@@ -108,11 +106,12 @@ function initLogin() {
     try {
       const response = await fetch('/api/applicant', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: nameInput.value, phone: phoneInput.value }), cache: 'no-store',
+        body: JSON.stringify({ contact: contactInput.value }), cache: 'no-store',
       });
       if (response.status === 401) {
+        const result = await response.json().catch(() => null);
         status.classList.add('is-error');
-        status.textContent = '姓名或手機號碼不符。請使用報名時填寫的資料。';
+        status.textContent = result?.error ?? '找不到符合的報名資料，請輸入報名時填寫的手機號碼或電子郵件。';
         return;
       }
       if (response.status === 429) {

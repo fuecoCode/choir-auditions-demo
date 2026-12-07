@@ -114,6 +114,23 @@ def applicant_phone(answers):
                  if normalize(label) in ('聯絡電話', '手機號碼', '手機')), None)
 
 
+def normalize_email(value):
+    if not isinstance(value, str) or len(value) > 254:
+        return None
+    email = unicodedata.normalize('NFKC', value).strip().casefold()
+    return email if re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email) else None
+
+
+def applicant_email(answers):
+    return next((normalize_email(value) for label, value in json.loads(answers)
+                 if normalize(label) in ('電子郵件地址', '電子郵件', '信箱', 'email', 'e-mail')), None)
+
+
+def applicant_matches_credential(record, credential):
+    kind, value = credential
+    return (applicant_email(record['answers']) if kind == 'email' else applicant_phone(record['answers'])) == value
+
+
 def parse_roster(source, existing=(), removed=()):
     rows = csv.reader(io.StringIO(source.removeprefix('\ufeff'), newline=''), strict=True)
     headers = [value.strip() for value in next(rows, [])]
@@ -758,17 +775,18 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('POST', '/api/applicant'):
             if not self.server.applicant_limit.allow(self.client_address[0]):
                 raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            return self.applicant_login(db, body.get('name'), body.get('phone'))
+            contact = body.get('contact') if 'contact' in body else body.get('phone')
+            return self.applicant_login(db, contact)
         if (self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session')
                 or self.path == '/api/applicant-photo'
                 or route in (('POST', '/api/applicant-check-in'), ('POST', '/api/applicant-supplement'))):
             with self.server.applicant_session_lock:
                 session = self.server.applicant_sessions.get(token)
             if session and session[4] == self.event['id']:
-                number, name, phone, expires, _ = session
+                number, name, credential, expires, _ = session
                 if expires > time.monotonic():
                     record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (number,)).fetchone()
-                    if record and record['name'] == name and applicant_phone(record['answers']) == phone:
+                    if record and record['name'] == name and applicant_matches_credential(record, credential):
                         if self.path == '/api/applicant-photo':
                             return self.photo(db, number, token, body, submitted=True)
                         if route == ('POST', '/api/applicant-check-in'):
@@ -1113,12 +1131,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(previous, str):
             raise RequestError('請重新載入問卷後再儲存。')
         content = content.strip()
-        applicant, name, phone, expires, event = session
+        applicant, name, credential, expires, event = session
         with db:
             db.execute('BEGIN IMMEDIATE')
             record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
             if (expires <= time.monotonic() or event != self.event['id'] or not record or record['name'] != name
-                    or applicant_phone(record['answers']) != phone):
+                    or not applicant_matches_credential(record, credential)):
                 raise RequestError('請重新登入面試者專區。', 401)
             saved = questionnaire_supplement(db, applicant)
             if saved != previous and saved != content:
@@ -1130,17 +1148,21 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM questionnaire_supplements WHERE applicant=?', (applicant,))
         return {'supplement': content}
 
-    def applicant_login(self, db, name, entered_phone):
-        error = '姓名或手機號碼不符。請使用報名時填寫的資料。'
-        phone = normalize_phone(entered_phone)
-        if not phone or not isinstance(name, str) or not 1 <= len(name.strip()) <= 200:
+    def applicant_login(self, db, entered_contact):
+        error = '找不到符合的報名資料，請輸入報名時填寫的手機號碼或電子郵件。'
+        email = normalize_email(entered_contact)
+        phone = None if email else normalize_phone(entered_contact)
+        if not email and not phone:
             raise RequestError(error, 401)
-        match_name = lambda value: unicodedata.normalize('NFKC', value.strip()).casefold()
-        entered_name = match_name(name)
+        credential = ('email', email) if email else ('phone', phone)
         matches = [record for record in db.execute('SELECT id, name, answers FROM applicants')
-                   if match_name(record['name']) == entered_name and applicant_phone(record['answers']) == phone]
-        if len(matches) != 1:
+                   if applicant_matches_credential(record, credential)]
+        if not matches:
             raise RequestError(error, 401)
+        if len(matches) > 1:
+            duplicate_message = ('此電子郵件對應多筆報名資料，請改用報名時的手機號碼登入，或洽工作人員協助報到。'
+                                 if email else '此手機號碼對應多筆報名資料，請改用報名時的電子郵件登入。')
+            raise RequestError(duplicate_message, 401)
         record = matches[0]
         token = 'applicant:' + secrets.token_urlsafe(32)
         now = time.monotonic()
@@ -1148,7 +1170,7 @@ class Handler(BaseHTTPRequestHandler):
             sessions = self.server.applicant_sessions
             for expired in [key for key, session in sessions.items() if session[3] <= now]:
                 del sessions[expired]
-            sessions[token] = (record['id'], record['name'], phone, now + APPLICANT_SESSION_SECONDS, self.event['id'])
+            sessions[token] = (record['id'], record['name'], credential, now + APPLICANT_SESSION_SECONDS, self.event['id'])
         return {'id': record['id'], 'token': token}
 
     def update_questionnaire_fields(self, db, changes):
@@ -1196,7 +1218,7 @@ class Handler(BaseHTTPRequestHandler):
                 with db:
                     db.execute('BEGIN IMMEDIATE')
                     record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
-                    if not record or record['name'] != session[1] or applicant_phone(record['answers']) != session[2]:
+                    if not record or record['name'] != session[1] or not applicant_matches_credential(record, session[2]):
                         raise RequestError('請重新登入面試者專區。', 401)
                     db.execute('INSERT INTO applicant_submitted_photos VALUES (?, ?) '
                                'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
@@ -1217,9 +1239,9 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN IMMEDIATE')
             record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (number,)).fetchone()
             if session is not None:
-                _, name, phone, expires, _ = session
+                _, name, credential, expires, _ = session
                 if (expires <= time.monotonic() or not record or record['name'] != name
-                        or applicant_phone(record['answers']) != phone):
+                        or not applicant_matches_credential(record, credential)):
                     raise RequestError('請重新登入面試者專區。', 401)
             elif not record:
                 raise RequestError('名單中找不到這位應試者。', 404)
