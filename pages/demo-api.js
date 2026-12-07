@@ -168,7 +168,11 @@ async function demoRequest(url, options) {
   const judgeKey = ({ stage, id }) => stage === 'interview' ? 'interview-' + id : String(id);
   const slotTaken = key => Boolean(state.judges[key]) && state.judgeTokens?.[key] !== '';
   const slots = [['audition', judgeCount], ['interview', interviewCount]].flatMap(([stage, count]) =>
-    Array.from({ length: count }, (_, i) => ({ stage, id: i + 1, taken: slotTaken(judgeKey({ stage, id: i + 1 })) })));
+    Array.from({ length: count }, (_, i) => {
+      const id = i + 1;
+      const key = judgeKey({ stage, id });
+      return { stage, id, registered: Boolean(state.judges[key]), taken: slotTaken(key) };
+    }));
   const judges = slots.filter(slot => slot.stage === 'audition' || state.judges[judgeKey(slot)])
     .map(({ stage, id }) => ({ stage, id, name: state.judges[judgeKey({ stage, id })] || '展示考官 ' + id }));
   const updatedAt = () => new Date().toISOString().slice(0, 19).replace('T', ' ');

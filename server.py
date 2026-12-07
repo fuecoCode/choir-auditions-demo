@@ -721,8 +721,10 @@ class Handler(BaseHTTPRequestHandler):
         token = self.headers.get('Authorization', '').removeprefix('Bearer ')
         if route == ('GET', '/api/config'):
             db.execute('BEGIN')
-            taken = {r['id'] for r in db.execute("SELECT id FROM judges WHERE token NOT LIKE 'released:%'")}
-            return {'slots': [{'id': i, 'stage': stage, 'taken': i + offset in taken}
+            registrations = {row['id']: bool(row['taken']) for row in db.execute(
+                "SELECT id, token NOT LIKE 'released:%' AS taken FROM judges")}
+            return {'slots': [{'id': i, 'stage': stage, 'registered': i + offset in registrations,
+                               'taken': registrations.get(i + offset, False)}
                               for stage, offset in JUDGE_OFFSETS.items()
                               for i in range(1, judge_count(db, stage) + 1)],
                     'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo,

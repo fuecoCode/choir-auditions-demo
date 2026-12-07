@@ -199,24 +199,96 @@ function clearLegacyJudgeToken() {
 function showJoin() {
   staffLogout.textContent = '登出';
   const title = judgeStages[judgeStage] + '考官報到';
-  const slots = config.slots.filter(slot => slot.stage === judgeStage);
-  if (!slots.length) {
-    app.replaceChildren(heading(title, '請等招生管理人員設定考官名額。'));
-    return;
-  }
-  const select = element('select', { required: true }, option('', '請選擇考官編號'),
-    slots.map(slot => option(slot.id, number(slot.id) + ' 號考官' + (slot.taken ? '（使用中）' : ''), slot.taken)));
+  const eventId = config.event.id;
+  const select = element('select', { required: true });
+  const summary = element('p', { className: 'muted judge-slot-summary', role: 'status' });
+  const boundSlots = element('ul', { className: 'judge-bound-slots', ariaLabel: '裝置使用中的考官' });
   const name = element('input', { required: true, maxLength: 40, autocomplete: 'name', placeholder: '請輸入姓名' });
-  const card = panel(formWith(async () => {
-    const result = await api('join', '', {
-      stage: judgeStage, id: Number(select.value), name: name.value, password: staffPassword,
-    });
+  const nameHint = element('small', { id: 'judge-name-hint', className: 'muted', hidden: true });
+  name.setAttribute('aria-describedby', nameHint.id);
+  let refreshRequest = 0;
+  let currentSlots;
+  const form = formWith(async () => {
+    let result;
+    try {
+      result = await api('join', '', {
+        stage: judgeStage, id: Number(select.value), name: name.value, password: staffPassword,
+      }, eventId);
+    } catch (error) {
+      if (error.status === 409) await refreshSlots();
+      throw error;
+    }
     judgeToken = result.token;
     localStorage.setItem(judgeTokenKey, judgeToken);
     await show();
-  }, label('考官編號', select), label('姓名', name), submit('進入應試名單')));
+  }, label('可選考官編號', select), element('div', {}, label('姓名', name), nameHint), submit('進入應試名單'));
+  const card = panel(summary, boundSlots, form);
   card.classList.add('narrow');
-  app.replaceChildren(heading(title, '請選擇考官編號，並輸入姓名。'), card);
+  select.onchange = updateNameHint;
+
+  function updateNameHint() {
+    const useRegisteredName = select.selectedOptions[0]?.dataset.registered === 'true';
+    name.placeholder = useRegisteredName ? '請輸入原登記姓名' : '請輸入姓名';
+    nameHint.hidden = !useRegisteredName;
+    nameHint.textContent = useRegisteredName ? '此編號已登記，須輸入與原登記完全相同的姓名。' : '';
+  }
+
+  function renderSlots(allSlots) {
+    const slots = allSlots.filter(slot => slot.stage === judgeStage);
+    const signature = JSON.stringify(slots.map(({ id, registered, taken }) => [id, registered, taken]));
+    if (signature === currentSlots) return;
+    currentSlots = signature;
+    const available = slots.filter(slot => !slot.taken);
+    const inUse = slots.filter(slot => slot.taken);
+    const unregistered = available.filter(slot => !slot.registered);
+    const released = available.filter(slot => slot.registered);
+    const selection = select.value;
+    select.replaceChildren(option('', '請選擇考官編號'),
+      ...[
+        ['未登記', unregistered],
+        ['已登記・須輸入原姓名', released],
+      ].filter(([, group]) => group.length).map(([title, group]) => element('optgroup', { label: title },
+        group.map(slot => {
+          const item = option(slot.id, number(slot.id) + ' 號考官');
+          item.dataset.registered = String(Boolean(slot.registered));
+          return item;
+        }))));
+    select.value = available.some(slot => String(slot.id) === selection) ? selection : '';
+    updateNameHint();
+    boundSlots.replaceChildren(...inUse.map(slot =>
+      element('li', {}, number(slot.id) + ' 號考官 · 裝置使用中')));
+    boundSlots.hidden = !inUse.length;
+    form.hidden = !available.length;
+    summary.textContent = !slots.length ? '請等招生管理人員設定考官名額。' :
+      !available.length ? '所有考官裝置都在使用中，請等裝置釋放。' :
+        '未登記 ' + unregistered.length + ' 位，已登記可重新報到 ' + released.length +
+        ' 位，裝置使用中 ' + inUse.length + ' 位。';
+  }
+
+  async function refreshSlots() {
+    const request = ++refreshRequest;
+    try {
+      const settings = await api('config');
+      if (!card.isConnected || request !== refreshRequest) return;
+      if (settings.event.id !== eventId) {
+        void show();
+        return;
+      }
+      renderSlots(settings.slots);
+    } catch {
+      // Keep the last visible list. The server still checks the slot when joining.
+    }
+  }
+
+  async function pollSlots() {
+    if (!card.isConnected) return;
+    await refreshSlots();
+    if (card.isConnected) setTimeout(pollSlots, 5000);
+  }
+
+  renderSlots(config.slots);
+  app.replaceChildren(heading(title), card);
+  setTimeout(pollSlots, 5000);
 }
 
 function judgeLabel(judge) {
