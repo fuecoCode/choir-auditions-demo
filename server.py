@@ -371,12 +371,23 @@ def initialize_event_tables(db):
                'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), enabled INTEGER NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS judge_timers ('
                'stage TEXT PRIMARY KEY, enabled INTEGER NOT NULL, duration_seconds INTEGER NOT NULL, '
-               'ends_at BIGINT NOT NULL)')
-    db.execute("INSERT INTO judge_timers VALUES ('interview', "
+               'ends_at BIGINT NOT NULL, paused_ms BIGINT NOT NULL DEFAULT 0, '
+               'owner_judge INTEGER REFERENCES judges(id))')
+    if isinstance(db, PostgresConnection):
+        db.execute('ALTER TABLE judge_timers ADD COLUMN IF NOT EXISTS paused_ms BIGINT NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE judge_timers ADD COLUMN IF NOT EXISTS owner_judge INTEGER REFERENCES judges(id)')
+    else:
+        timer_columns = {row['name'] for row in db.execute('PRAGMA table_info(judge_timers)')}
+        if 'paused_ms' not in timer_columns:
+            db.execute('ALTER TABLE judge_timers ADD COLUMN paused_ms BIGINT NOT NULL DEFAULT 0')
+        if 'owner_judge' not in timer_columns:
+            db.execute('ALTER TABLE judge_timers ADD COLUMN owner_judge INTEGER REFERENCES judges(id)')
+    db.execute("INSERT INTO judge_timers (stage, enabled, duration_seconds, ends_at) VALUES ('interview', "
                'COALESCE((SELECT enabled FROM interview_timer_settings WHERE singleton=1), 1), ?, '
                'COALESCE((SELECT ends_at FROM interview_timer WHERE singleton=1), 0)) '
                'ON CONFLICT(stage) DO NOTHING', (DEFAULT_TIMER_SECONDS,))
-    db.execute("INSERT INTO judge_timers VALUES ('audition', 1, ?, 0) ON CONFLICT(stage) DO NOTHING",
+    db.execute("INSERT INTO judge_timers (stage, enabled, duration_seconds, ends_at) "
+               "VALUES ('audition', 1, ?, 0) ON CONFLICT(stage) DO NOTHING",
                (DEFAULT_TIMER_SECONDS,))
     db.execute('CREATE TABLE IF NOT EXISTS golden_votes ('
                'judge INTEGER PRIMARY KEY REFERENCES judges(id), applicant INTEGER NOT NULL REFERENCES applicants(id))')
@@ -392,9 +403,12 @@ def record_golden_vote(db, judge, applicant):
         raise RequestError('你已送出本場的 Golden，無法更改。', 409)
 
 
-def judge_timer_status(row, now):
+def judge_timer_status(row, now, judge_id):
+    owner = row['owner_judge']
     return {'endsAt': row['ends_at'], 'serverNow': now, 'enabled': bool(row['enabled']),
-            'durationSeconds': row['duration_seconds']}
+            'durationSeconds': row['duration_seconds'], 'pausedMs': row['paused_ms'],
+            'ownerNumber': owner - JUDGE_OFFSETS[row['stage']] if owner is not None else None,
+            'canControl': owner is None or owner == judge_id}
 
 
 def questionnaire_supplement(db, applicant):
@@ -818,8 +832,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError('請提供計時器的開關狀態。')
                 with db:
                     db.execute('BEGIN IMMEDIATE')
-                    db.execute('UPDATE judge_timers SET enabled=?, ends_at=CASE WHEN ? THEN ends_at ELSE 0 END '
-                               'WHERE stage=?', (int(enabled), enabled, stage))
+                    db.execute('UPDATE judge_timers SET enabled=? WHERE stage=?', (int(enabled), stage))
+                    if not enabled:
+                        db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=0, owner_judge=NULL WHERE stage=?',
+                                   (stage,))
                 return {'enabled': enabled}
             if route == ('POST', '/api/import'):
                 self.verify_operations_password(body.get('password'))
@@ -892,12 +908,15 @@ class Handler(BaseHTTPRequestHandler):
             now = time.time_ns() // 1_000_000
             return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db),
                     'timers': {stage_of_judge: judge_timer_status(
-                        db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage_of_judge,)).fetchone(), now)}}
+                        db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage_of_judge,)).fetchone(),
+                        now, judge['id'])}}
         if route == ('POST', '/api/judge-timer'):
-            stage, duration, start = (body.get(key) for key in ('stage', 'durationSeconds', 'start'))
-            if stage not in QUEUE_STAGES or type(start) is not bool or type(duration) is not int or not (
-                1 <= duration <= MAX_TIMER_SECONDS
-            ):
+            stage, duration, action = (body.get(key) for key in ('stage', 'durationSeconds', 'action'))
+            if 'action' not in body and type(body.get('start')) is bool:
+                action = 'start' if body['start'] else 'save'
+            if stage not in QUEUE_STAGES or action not in ('start', 'save', 'pause', 'resume', 'reset'):
+                raise RequestError('計時器操作有誤。')
+            if action in ('start', 'save') and (type(duration) is not int or not 1 <= duration <= MAX_TIMER_SECONDS):
                 raise RequestError('請設定 1 秒至 99 分 59 秒的計時長度。')
             if stage != stage_of_judge:
                 raise RequestError('請使用這組計時器對應的考官入口。', 403)
@@ -909,13 +928,28 @@ class Handler(BaseHTTPRequestHandler):
                 if not timer['enabled']:
                     raise RequestError('這組計時器已關閉。', 409)
                 now = time.time_ns() // 1_000_000
-                if timer['ends_at'] > now:
-                    if not start:
-                        raise RequestError('計時中，請等本輪結束再修改時間。', 409)
-                    return judge_timer_status(timer, now)
-                db.execute('UPDATE judge_timers SET duration_seconds=?, ends_at=? WHERE stage=?',
-                           (duration, now + duration * 1000 if start else 0, stage))
-                return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone(), now)
+                running = timer['ends_at'] > now
+                paused = timer['paused_ms']
+                starting_new = action == 'start' and not running and not paused
+                if timer['owner_judge'] not in (None, judge['id']) and not starting_new:
+                    raise RequestError('只有開始這一輪的考官可以操作計時器。', 403)
+                if action == 'reset':
+                    db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=0, owner_judge=NULL WHERE stage=?', (stage,))
+                elif action == 'pause' and running:
+                    db.execute('UPDATE judge_timers SET ends_at=0, paused_ms=? WHERE stage=?',
+                               (timer['ends_at'] - now, stage))
+                elif action == 'resume' and paused:
+                    db.execute('UPDATE judge_timers SET ends_at=?, paused_ms=0 WHERE stage=?',
+                               (now + paused, stage))
+                elif action in ('start', 'save'):
+                    if not running and not paused:
+                        db.execute('UPDATE judge_timers SET duration_seconds=?, ends_at=?, owner_judge=? WHERE stage=?',
+                                   (duration, now + duration * 1000 if starting_new else 0,
+                                    judge['id'] if starting_new else None, stage))
+                    elif action == 'save':
+                        raise RequestError('請在本輪結束或重置後修改時間。', 409)
+                return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage,)).fetchone(),
+                                          now, judge['id'])
         if photo_path:
             if interview and self.command != 'GET':
                 raise RequestError('面談考官只能查看應試者照片。', 403)

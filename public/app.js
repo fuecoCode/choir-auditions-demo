@@ -204,15 +204,20 @@ function judgeTimer(stage, title, token, eventId) {
   const countdown = element('span', { className: 'judge-timer-value', role: 'timer',
     ariaLabel: title + '剩餘時間', textContent: '05:00' });
   const status = element('small', { role: 'status' }, '等待同步');
+  const ownerStatus = element('small', { className: 'judge-timer-owner', role: 'status', hidden: true });
   const minutes = element('input', { type: 'number', min: 0, max: 99, step: 1, value: 5, required: true });
   const seconds = element('input', { type: 'number', min: 0, max: 59, step: 1, value: 0, required: true });
-  const saveTime = button('儲存時間', () => save(false));
+  const saveTime = button('儲存時間', () => saveTimeSetting('save'));
   const start = submit('開始計時');
+  const pauseResume = button('暫停', () => changeTimer({ action: timer?.pausedMs ? 'resume' : 'pause' }));
+  const reset = button('重置', () => changeTimer({ action: 'reset' }));
   const form = element('form', { className: 'judge-timer-form' },
     element('div', { className: 'range' }, label('分鐘', minutes), label('秒', seconds)),
     element('div', { className: 'row' }, saveTime, start));
   const section = element('section', { className: 'judge-timer-section', hidden: true },
-    element('h2', {}, title + '計時器'), element('div', { className: 'judge-timer' }, countdown, status), form);
+    element('h2', {}, title + '計時器'), element('div', { className: 'judge-timer' }, countdown, status),
+    ownerStatus,
+    element('div', { className: 'row judge-timer-actions' }, pauseResume, reset), form);
   let timer;
   let localDeadline;
   let connected = false;
@@ -220,27 +225,38 @@ function judgeTimer(stage, title, token, eventId) {
   let edited = false;
 
   form.oninput = () => { edited = true; };
-  form.onsubmit = event => { event.preventDefault(); save(true); };
+  form.onsubmit = event => { event.preventDefault(); saveTimeSetting('start'); };
 
   function render() {
-    const remaining = timer?.endsAt ? Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000)) :
-      timer?.durationSeconds ?? 300;
+    const paused = Boolean(timer?.pausedMs);
+    const remaining = paused ? Math.ceil(timer.pausedMs / 1000) :
+      timer?.endsAt ? Math.max(0, Math.ceil((localDeadline - performance.now()) / 1000)) : timer?.durationSeconds ?? 300;
     const running = Boolean(timer?.endsAt && remaining);
     const text = number(Math.floor(remaining / 60)) + ':' + number(remaining % 60);
     const message = saving ? '正在同步…' : !connected ? '等待同步' :
-      running ? '計時中' : timer?.endsAt ? '時間到' : '待開始';
+      paused ? '已暫停' : running ? '計時中' : timer?.endsAt ? '時間到' : '待開始';
     if (countdown.textContent !== text) countdown.textContent = text;
     if (status.textContent !== message) status.textContent = message;
+    const canControl = timer?.canControl !== false;
+    const ownerText = timer?.ownerNumber == null ? '' :
+      canControl ? '本輪由你操作' : '本輪由 ' + number(timer.ownerNumber) + ' 號考官操作';
+    ownerStatus.hidden = !ownerText;
+    if (ownerStatus.textContent !== ownerText) ownerStatus.textContent = ownerText;
     countdown.classList.toggle('is-finished', remaining === 0);
-    minutes.disabled = seconds.disabled = saveTime.disabled = start.disabled = !connected || saving || running;
+    const unavailable = !connected || saving;
+    minutes.disabled = seconds.disabled = start.disabled = unavailable || running || paused;
+    saveTime.disabled = start.disabled || !canControl;
+    pauseResume.disabled = unavailable || !canControl || (!running && !paused);
+    pauseResume.textContent = paused ? '繼續' : '暫停';
+    reset.disabled = unavailable || !canControl;
     start.textContent = timer?.endsAt && !running ? '開始下一輪' : '開始計時';
-    return section.hidden ? '' : title + ' ' + text;
+    return section.hidden ? '' : title + ' ' + text + (paused ? ' · 已暫停' : '');
   }
 
   function sync(next, sentAt) {
     connected = Boolean(next);
     if (!next || (timer && next.serverNow < timer.serverNow)) return;
-    if (!edited || next.endsAt > next.serverNow || !next.enabled) {
+    if (!edited || next.endsAt > next.serverNow || next.pausedMs || !next.enabled) {
       minutes.value = Math.floor(next.durationSeconds / 60);
       seconds.value = next.durationSeconds % 60;
       edited = false;
@@ -250,21 +266,26 @@ function judgeTimer(stage, title, token, eventId) {
     localDeadline = (sentAt + performance.now()) / 2 + next.endsAt - next.serverNow;
   }
 
-  async function save(begin) {
+  function saveTimeSetting(action) {
     if (!form.reportValidity()) return;
     const durationSeconds = minutes.valueAsNumber * 60 + seconds.valueAsNumber;
     if (durationSeconds < 1) {
       notify('請設定至少 1 秒的計時長度。');
       return;
     }
+    changeTimer({ action, durationSeconds });
+  }
+
+  async function changeTimer(command) {
+    if (saving || !connected) return;
     saving = true;
     render();
     const sentAt = performance.now();
     try {
-      const next = await api('judge-timer', token, { stage, durationSeconds, start: begin }, eventId);
+      const next = await api('judge-timer', token, { stage, ...command }, eventId);
       edited = false;
       sync(next, sentAt);
-      if (section.isConnected && !begin) notify('已儲存' + title + '計時長度');
+      if (section.isConnected && command.action === 'save') notify('已儲存' + title + '計時長度');
     } catch (error) {
       if (section.isConnected) notify(error.message);
     } finally {

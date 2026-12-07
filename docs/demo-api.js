@@ -3,6 +3,14 @@ const demoKey = 'choir-pages-demo-v1';
 const demoEventsKey = 'choir-pages-events-v1';
 
 async function demoFetch(url, options = {}) {
+  if (options.method === 'POST' && ['/api/judge-timer', '/api/judge-timer-settings'].includes(url) &&
+      globalThis.navigator?.locks) {
+    return navigator.locks.request(demoKey + '-timers', () => demoRequest(url, options));
+  }
+  return demoRequest(url, options);
+}
+
+async function demoRequest(url, options) {
   const route = url.replace(/^\/api\//, '');
   const payload = options.body ? JSON.parse(options.body) : null;
   const headers = new Headers(options.headers);
@@ -103,7 +111,11 @@ async function demoFetch(url, options = {}) {
     endsAt: stage === 'interview' ? state.interviewTimerEndsAt ?? 0 : 0,
     durationSeconds: 300,
   }]));
-  const timerStatus = (stage, now = Date.now()) => ({ ...timers[stage], serverNow: now });
+  function timerStatus(judge, now = Date.now()) {
+    const { enabled, endsAt, durationSeconds, pausedMs = 0, ownerNumber = null } = timers[judge.stage];
+    return { enabled, endsAt, durationSeconds, pausedMs, ownerNumber, serverNow: now,
+      canControl: ownerNumber == null || ownerNumber === judge.id };
+  }
   const queuePreviewLimit = 5;
   const stageQueue = stage => {
     const { current = null, revision = 0, calls = 0, completed = [], skipped = {}, undo = null } = state.queues[stage] ?? {};
@@ -253,7 +265,7 @@ async function demoFetch(url, options = {}) {
       const { stage, enabled } = payload;
       if (!stages.includes(stage) || typeof enabled !== 'boolean') return error('請提供計時器的開關狀態。');
       timers[stage].enabled = enabled;
-      if (!enabled) timers[stage].endsAt = 0;
+      if (!enabled) Object.assign(timers[stage], { endsAt: 0, pausedMs: 0, ownerNumber: null });
       state.timers = timers;
       return save({ enabled });
     }
@@ -419,20 +431,37 @@ async function demoFetch(url, options = {}) {
   if (route === 'judge-live' && options.method !== 'POST') {
     const now = Date.now();
     return reply({ ...queueStatus(true), supplements,
-      timers: { [judge.stage]: timerStatus(judge.stage, now) } });
+      timers: { [judge.stage]: timerStatus(judge, now) } });
   }
   if (route === 'judge-timer' && options.method === 'POST') {
     const { stage, durationSeconds, start } = payload;
-    if (!stages.includes(stage) || typeof start !== 'boolean' || !Number.isInteger(durationSeconds) ||
-        durationSeconds < 1 || durationSeconds > 5999) return error('請設定 1 秒至 99 分 59 秒的計時長度。');
+    const action = 'action' in payload ? payload.action : typeof start === 'boolean' ? (start ? 'start' : 'save') : null;
+    if (!stages.includes(stage) || !['start', 'save', 'pause', 'resume', 'reset'].includes(action)) {
+      return error('計時器操作有誤。');
+    }
+    if (['start', 'save'].includes(action) && (!Number.isInteger(durationSeconds) ||
+        durationSeconds < 1 || durationSeconds > 5999)) return error('請設定 1 秒至 99 分 59 秒的計時長度。');
     if (stage !== judge.stage) return error('請使用這組計時器對應的考官入口。', 403);
-    if (!timers[stage].enabled) return error('這組計時器已關閉。', 409);
+    const timer = timers[stage];
+    if (!timer.enabled) return error('這組計時器已關閉。', 409);
     const now = Date.now();
-    if (timers[stage].endsAt > now) return start ? reply(timerStatus(stage, now)) :
-      error('計時中，請等本輪結束再修改時間。', 409);
-    timers[stage] = { enabled: true, durationSeconds, endsAt: start ? now + durationSeconds * 1000 : 0 };
+    const running = timer.endsAt > now;
+    const startingNew = action === 'start' && !running && !timer.pausedMs;
+    if (timer.ownerNumber != null && timer.ownerNumber !== judge.id && !startingNew) {
+      return error('只有開始這一輪的考官可以操作計時器。', 403);
+    }
+    if (action === 'reset') Object.assign(timer, { endsAt: 0, pausedMs: 0, ownerNumber: null });
+    else if (action === 'pause' && running) Object.assign(timer, { endsAt: 0, pausedMs: timer.endsAt - now });
+    else if (action === 'resume' && timer.pausedMs) Object.assign(timer, { endsAt: now + timer.pausedMs, pausedMs: 0 });
+    else if (['start', 'save'].includes(action)) {
+      if (!running && !timer.pausedMs) Object.assign(timer, {
+        durationSeconds, endsAt: startingNew ? now + durationSeconds * 1000 : 0,
+        ownerNumber: startingNew ? judge.id : null,
+      });
+      else if (action === 'save') return error('請在本輪結束或重置後修改時間。', 409);
+    }
     state.timers = timers;
-    return save(timerStatus(stage, now));
+    return save(timerStatus(judge, now));
   }
   const interview = judge.stage === 'interview';
   if (route === 'roster') return reply({

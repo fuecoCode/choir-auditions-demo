@@ -79,6 +79,7 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .judge-timer-value { color: var(--green); font-size: 1.75rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .judge-timer-value.is-finished { color: #a32f27; }
 .judge-timer-form { display: grid; gap: .5rem; }
+.judge-timer-actions { margin-block: .45rem .75rem; }
 .judge-timer-form input { min-height: 2.25rem; }
 body[data-workspace="judge"]:has(.judge-timer-floating:not([hidden])) main { padding-bottom: 5.5rem; }
 @media (max-width: 440px) {
