@@ -885,19 +885,22 @@ class Handler(BaseHTTPRequestHandler):
         judge = db.execute('SELECT id, name FROM judges WHERE token=?', (token,)).fetchone()
         if not judge or not token.startswith('staff:'):
             raise RequestError('請先選擇考官編號及填寫姓名。', 401)
-        interview = judge_slot(judge)['stage'] == 'interview'
+        stage_of_judge = judge_slot(judge)['stage']
+        interview = stage_of_judge == 'interview'
         if route == ('GET', '/api/judge-live'):
             db.execute('BEGIN')
             now = time.time_ns() // 1_000_000
             return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db),
-                    'timers': {row['stage']: judge_timer_status(row, now)
-                               for row in db.execute('SELECT * FROM judge_timers')}}
+                    'timers': {stage_of_judge: judge_timer_status(
+                        db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage_of_judge,)).fetchone(), now)}}
         if route == ('POST', '/api/judge-timer'):
             stage, duration, start = (body.get(key) for key in ('stage', 'durationSeconds', 'start'))
             if stage not in QUEUE_STAGES or type(start) is not bool or type(duration) is not int or not (
                 1 <= duration <= MAX_TIMER_SECONDS
             ):
                 raise RequestError('請設定 1 秒至 99 分 59 秒的計時長度。')
+            if stage != stage_of_judge:
+                raise RequestError('請使用這組計時器對應的考官入口。', 403)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 if not db.execute('SELECT 1 FROM judges WHERE token=?', (token,)).fetchone():

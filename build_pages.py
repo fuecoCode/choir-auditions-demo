@@ -38,7 +38,9 @@ for filename in ('index.html', 'staff.html', 'judge.html', 'queue.html', 'applic
                  'app.js', 'queue.js', 'applicant.js', 'questionnaire.js', 'photo.js', 'style.css'):
     content = (public / filename).read_text(encoding='utf-8')
     if filename.endswith('.html'):
-        for path, target in {'/': 'index.html', '/staff': 'staff.html', '/judge': 'judge.html', '/queue': 'queue.html',
+        for path, target in {'/': 'index.html', '/staff': 'staff.html', '/queue': 'queue.html',
+                             '/judge?stage=audition': 'judge.html?stage=audition',
+                             '/judge?stage=interview': 'judge.html?stage=interview',
                              '/applicant/': 'applicant/', '/applicant/queue/': 'applicant/queue/',
                              '/applicant/questionnaire/': 'applicant/questionnaire/',
                              '/style.css': 'style.css'}.items():

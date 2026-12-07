@@ -78,7 +78,6 @@ label { display: grid; gap: .3rem; font-weight: 650; min-width: 0; }
 .judge-timer { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .7rem; margin-top: .4rem; }
 .judge-timer-value { color: var(--green); font-size: 1.75rem; font-weight: 750; font-variant-numeric: tabular-nums; }
 .judge-timer-value.is-finished { color: #a32f27; }
-.judge-timer-section:not([hidden]) ~ .judge-timer-section { border-top: 1px solid var(--line); margin-top: .85rem; padding-top: .85rem; }
 .judge-timer-form { display: grid; gap: .5rem; }
 .judge-timer-form input { min-height: 2.25rem; }
 body[data-workspace="judge"]:has(.judge-timer-floating:not([hidden])) main { padding-bottom: 5.5rem; }
@@ -165,6 +164,7 @@ main > nav + #app { margin-top: 1.25rem; }
 .confirmation { display: flex; align-items: center; gap: .55rem; }
 .confirmation input { width: 1.15rem; min-height: 1.15rem; accent-color: var(--green); }
 .golden-panel { max-width: 36rem; margin: 1rem 0; padding: 1rem; border: 1px solid #d8ad56; border-radius: 1rem; background: #fff5d7; color: #5a3900; }
+.golden-footer { width: min(100%, 36rem); margin-inline-start: auto; }
 .golden-panel p { margin: 0 0 .6rem; font-weight: 650; }
 .golden-button { width: 100%; min-height: 3rem; color: white; background: #815200; border-color: #815200; font-size: 1.1rem; }
 .golden-button:disabled { cursor: default; }

@@ -419,12 +419,13 @@ async function demoFetch(url, options = {}) {
   if (route === 'judge-live' && options.method !== 'POST') {
     const now = Date.now();
     return reply({ ...queueStatus(true), supplements,
-      timers: Object.fromEntries(stages.map(stage => [stage, timerStatus(stage, now)])) });
+      timers: { [judge.stage]: timerStatus(judge.stage, now) } });
   }
   if (route === 'judge-timer' && options.method === 'POST') {
     const { stage, durationSeconds, start } = payload;
     if (!stages.includes(stage) || typeof start !== 'boolean' || !Number.isInteger(durationSeconds) ||
         durationSeconds < 1 || durationSeconds > 5999) return error('請設定 1 秒至 99 分 59 秒的計時長度。');
+    if (stage !== judge.stage) return error('請使用這組計時器對應的考官入口。', 403);
     if (!timers[stage].enabled) return error('這組計時器已關閉。', 409);
     const now = Date.now();
     if (timers[stage].endsAt > now) return start ? reply(timerStatus(stage, now)) :

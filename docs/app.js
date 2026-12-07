@@ -1,11 +1,15 @@
 const app = document.querySelector('#app');
 const workspace = document.body.dataset.workspace;
+const stageParam = new URLSearchParams(location.search).get('stage');
+const judgeStage = workspace === 'judge' && ['audition', 'interview'].includes(stageParam) ? stageParam : null;
+const judgeTokenKey = 'choir-judge-' + judgeStage;
 const passwordStorageKey = 'choir-' + workspace + '-password';
 const staffNav = document.querySelector('#staff-nav');
 let access;
 let staffPassword = '';
 let config;
-let judgeToken = localStorage.getItem('choir-judge') || '';
+let legacyJudgeToken = judgeStage ? localStorage.getItem('choir-judge') : null;
+let judgeToken = judgeStage ? localStorage.getItem(judgeTokenKey) || legacyJudgeToken || '' : '';
 let adminKey = '';
 let resultsStatusTimer;
 let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
@@ -31,7 +35,7 @@ const button = (text, onclick, className = '') => element('button', {
 });
 const submit = text => element('button', { type: 'submit', className: 'primary', textContent: text });
 const option = (value, text, disabled = false) => element('option', { value, textContent: text, disabled });
-const judgeStages = { audition: '試唱', interview: '面談' };
+const judgeStages = { audition: '試唱', interview: '面試' };
 const number = id => String(id).padStart(2, '0');
 const queueLabel = person => person?.queueNumber == null ? '尚未報到' : number(person.queueNumber) + ' 號';
 
@@ -107,13 +111,26 @@ async function show() {
     } else {
       if (!judgeToken) return showJoin();
       const result = await api('roster', judgeToken);
-      if (request === viewRequest) showRoster(result);
+      if (request !== viewRequest) return;
+      if (judgeToken === legacyJudgeToken) {
+        const key = 'choir-judge-' + result.judge.stage;
+        if (!localStorage.getItem(key)) localStorage.setItem(key, judgeToken);
+        clearLegacyJudgeToken();
+      }
+      if (result.judge.stage !== judgeStage) {
+        if (localStorage.getItem(judgeTokenKey) === judgeToken) localStorage.removeItem(judgeTokenKey);
+        judgeToken = '';
+        return showJoin();
+      }
+      showRoster(result);
     }
   } catch (error) {
     if (request !== viewRequest) return;
     if (error.status === 401) {
       if (workspace === 'admin') return clearStaffSession();
-      else { judgeToken = ''; localStorage.removeItem('choir-judge'); }
+      if (judgeToken === legacyJudgeToken) clearLegacyJudgeToken();
+      judgeToken = '';
+      localStorage.removeItem(judgeTokenKey);
       return show();
     }
     app.replaceChildren(panel(error.message, button('重試', () => show()),
@@ -150,33 +167,31 @@ function clearStaffSession() {
 
 document.querySelector('#staff-logout').onclick = () => { if (mayLeave()) clearStaffSession(); };
 
+function clearLegacyJudgeToken() {
+  if (localStorage.getItem('choir-judge') === legacyJudgeToken) localStorage.removeItem('choir-judge');
+  legacyJudgeToken = null;
+}
+
 function showJoin() {
-  if (config.slots.length === 0) {
-    app.replaceChildren(heading('考官報到', '請等招生管理人員設定考官名額。'));
+  const title = judgeStages[judgeStage] + '考官報到';
+  const slots = config.slots.filter(slot => slot.stage === judgeStage);
+  if (!slots.length) {
+    app.replaceChildren(heading(title, '請等招生管理人員設定考官名額。'));
     return;
   }
-  const stages = Object.keys(judgeStages).filter(stage => config.slots.some(slot => slot.stage === stage));
-  const stage = element('select', { required: true },
-    stages.map(value => option(value, judgeStages[value] + '考官')));
-  const select = element('select', { required: true });
-  function updateSlots() {
-    select.replaceChildren(option('', '請選擇考官編號'), ...config.slots
-      .filter(slot => slot.stage === stage.value)
-      .map(slot => option(slot.id, number(slot.id) + ' 號考官' + (slot.taken ? '（使用中）' : ''), slot.taken)));
-  }
-  stage.onchange = updateSlots;
-  updateSlots();
+  const select = element('select', { required: true }, option('', '請選擇考官編號'),
+    slots.map(slot => option(slot.id, number(slot.id) + ' 號考官' + (slot.taken ? '（使用中）' : ''), slot.taken)));
   const name = element('input', { required: true, maxLength: 40, autocomplete: 'name', placeholder: '請輸入姓名' });
   const card = panel(formWith(async () => {
     const result = await api('join', '', {
-      stage: stage.value, id: Number(select.value), name: name.value, password: staffPassword,
+      stage: judgeStage, id: Number(select.value), name: name.value, password: staffPassword,
     });
     judgeToken = result.token;
-    localStorage.setItem('choir-judge', judgeToken);
+    localStorage.setItem(judgeTokenKey, judgeToken);
     await show();
-  }, label('考官類型', stage), label('考官編號', select), label('姓名', name), submit('進入應試名單')));
+  }, label('考官編號', select), label('姓名', name), submit('進入應試名單')));
   card.classList.add('narrow');
-  app.replaceChildren(heading('考官報到', '請選擇考官類型與編號，並輸入姓名。'), card);
+  app.replaceChildren(heading(title, '請選擇考官編號，並輸入姓名。'), card);
 }
 
 function judgeLabel(judge) {
@@ -271,9 +286,9 @@ function judgeQueueStatus(updateSupplements) {
     return element('div', { className: 'judge-queue-stage' }, element('dt', {}, title), value);
   });
   const notice = element('p', { className: 'judge-queue-notice' }, '載入中…');
-  const timers = Object.entries(timerStages).map(([stage, title]) => [stage, judgeTimer(stage, title, token, eventId)]);
+  const timer = judgeTimer(judgeStage, timerStages[judgeStage], token, eventId);
   const timerPanel = element('section', { id: 'judge-timer-panel', className: 'judge-timer-panel', hidden: true,
-    ariaLabel: '計時器' }, timers.map(([, timer]) => timer.section));
+    ariaLabel: timerStages[judgeStage] + '計時器' }, timer.section);
   const timerButton = button('計時器', () => setTimerOpen(timerPanel.hidden), 'primary judge-timer-button');
   timerButton.setAttribute('aria-controls', timerPanel.id);
   timerButton.setAttribute('aria-expanded', 'false');
@@ -294,8 +309,8 @@ function judgeQueueStatus(updateSupplements) {
     timerButton.setAttribute('aria-expanded', String(open));
   }
 
-  function renderTimers() {
-    const text = timers.map(([, timer]) => timer.render()).filter(Boolean).join(' · ');
+  function renderTimer() {
+    const text = timer.render();
     floatingTimer.hidden = !text;
     if (!text) setTimerOpen(false);
     if (timerButton.textContent !== text) timerButton.textContent = text;
@@ -319,8 +334,8 @@ function judgeQueueStatus(updateSupplements) {
       message = error.status === 409 ? '場次已切換，請更新名單。' : '暫時無法取得目前叫號。';
     }
     if (!strip.isConnected) return;
-    for (const [stage, timer] of timers) timer.sync(queue?.timers?.[stage], sentAt);
-    renderTimers();
+    timer.sync(queue?.timers?.[judgeStage], sentAt);
+    renderTimer();
     renderStage('interview', queue?.interview.current, Boolean(queue));
     renderStage('audition', queue?.audition.current, Boolean(queue));
     if (queue) updateSupplements(queue.supplements);
@@ -328,7 +343,7 @@ function judgeQueueStatus(updateSupplements) {
     setTimeout(refresh, 5000);
   }
   const ticker = setInterval(() => {
-    if (strip.isConnected) renderTimers();
+    if (strip.isConnected) renderTimer();
     else clearInterval(ticker);
   }, 250);
   queueMicrotask(refresh);
@@ -519,10 +534,11 @@ function showJudgeForm(judge, person, formPanel, goldenPanel) {
   }
   app.replaceChildren(button('返回應試名單', () => { if (mayLeave()) show(); }),
     heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(updateSupplements),
-    goldenPanel ?? '', notice,
+    notice,
     element('div', { className: 'columns' },
       element('div', {}, panel(element('h2', {}, '應試資料'), photo, renderQuestionnaire(person.answers, supplement))),
-      formPanel));
+      formPanel),
+    goldenPanel ? element('div', { className: 'golden-footer' }, goldenPanel) : '');
 }
 
 async function enterStaff(password) {
@@ -538,8 +554,14 @@ async function enterStaff(password) {
 
 function showStaffLogin() {
   staffNav.hidden = true;
+  if (workspace === 'judge' && !judgeStage) {
+    app.replaceChildren(element('h1', {}, '考官專區'), element('div', { className: 'home-grid' },
+      Object.entries(judgeStages).map(([stage, title]) =>
+        element('a', { className: 'action-link primary', href: '?stage=' + stage }, title + '考官入口'))));
+    return;
+  }
   const password = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
-  const title = workspace === 'judge' ? '考官' : '工作人員';
+  const title = workspace === 'judge' ? judgeStages[judgeStage] + '考官' : '工作人員';
   const card = panel(formWith(() => enterStaff(password.value), label(title + '密碼', password), submit('登入')));
   card.classList.add('narrow');
   app.replaceChildren(element('h1', {}, title + '登入'), card);
@@ -1104,5 +1126,10 @@ if (workspace === 'admin') window.addEventListener('hashchange', () => { if (acc
 
 sessionStorage.removeItem('choir-staff-password');
 const savedStaffPassword = sessionStorage.getItem(passwordStorageKey);
-if (savedStaffPassword) enterStaff(savedStaffPassword).catch(clearStaffSession);
+if (workspace === 'judge' && judgeStage) {
+  const title = judgeStages[judgeStage] + '考官';
+  document.title = title + ' · G 大調合唱團';
+  document.querySelector('.staff-area-label').textContent = title + '專區';
+}
+if (savedStaffPassword && (workspace !== 'judge' || judgeStage)) enterStaff(savedStaffPassword).catch(clearStaffSession);
 else showStaffLogin();
