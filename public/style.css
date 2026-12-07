@@ -202,16 +202,16 @@ main > nav + #app { margin-top: 1.25rem; }
   .total-bar-value { grid-row: 1; grid-column: 2; }
 }
 
-.score-table { --rank-width: 3.5rem; --applicant-id-width: 6.5rem; }
+.score-table { --rank-width: 3.5rem; }
 .score-table table { width: max-content; min-width: 100%; }
-.score-table :is(th, td):nth-child(-n+3) { position: sticky; z-index: 1; }
-.score-table td:nth-child(-n+3) { background: #fff; }
+.score-table :is(th, td):nth-child(-n+2) { position: sticky; z-index: 1; }
+.score-table td:nth-child(-n+2) { background: #fff; }
 .score-table :is(th, td):first-child { left: 0; width: var(--rank-width); }
-.score-table :is(th, td):nth-child(2) { left: var(--rank-width); width: var(--applicant-id-width); }
-.score-table :is(th, td):nth-child(3) {
-  left: calc(var(--rank-width) + var(--applicant-id-width));
+.score-table :is(th, td):nth-child(2) {
+  left: var(--rank-width);
   max-width: clamp(5rem, 25vw, 12rem);
   white-space: normal;
   overflow-wrap: anywhere;
   box-shadow: 2px 0 var(--line);
 }
+.score-table :is(th, td):nth-child(3) { padding-inline: .4rem; font-size: .875rem; }

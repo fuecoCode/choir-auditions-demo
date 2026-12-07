@@ -1293,7 +1293,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   const chartTitle = element('h3', {});
   const chartScale = element('small', { className: 'right' });
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
-  const headers = ['名次', '報名編號', '稱呼', ...config.items, '綜合分數', 'Golden 票數', '已評考官', '計分份數'];
+  const headers = ['名次', '稱呼', '報名編號', ...config.items, '綜合分數', 'Golden 票數', '已評考官', '計分份數'];
   let exportRows = [];
   function renderTable() {
     const key = order.value;
@@ -1320,13 +1320,13 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       if (filter.value === 'complete' && !complete || filter.value === 'incomplete' && complete) continue;
       const chartScore = rating(person, chartKey);
       if (Number.isFinite(chartScore)) chartScores.push({ person, score: chartScore });
-      exportRows.push([place, number(person.id), person.name,
+      exportRows.push([place, person.name, number(person.id),
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
         person.total?.toFixed(2) ?? '—', person.goldenCount,
         person.reviews.length + ' / ' + registeredCount, person.countedReviews]);
     }
-    const linkedRows = exportRows.map(([rank, id, name, ...scores]) =>
-      [rank, id, questionnaireLink(Number(id), name), ...scores]);
+    const linkedRows = exportRows.map(([rank, name, id, ...scores]) =>
+      [rank, questionnaireLink(Number(id), name), id, ...scores]);
     region.replaceChildren(linkedRows.length ? dataTable(headers, linkedRows, [], 'score-table')
       : element('p', {}, '沒有符合條件的評分資料。'));
     if (resultsUnlocked) {
