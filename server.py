@@ -18,6 +18,7 @@ from collections import deque
 from contextlib import closing, contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 ITEMS = ['音準', '音色', '音感', '視譜', '節奏感']
@@ -39,7 +40,10 @@ ADMIN_SESSION_SECONDS = 8 * 60 * 60
 FIRST_EVENT = 'default'
 FIRST_EVENT_NAME = '預設場次'
 BASE_SCHEMA = 'choir_auditions'
-ASSETS = {'/': ('index.html', 'text/html'), '/staff': ('staff.html', 'text/html'),
+ASSETS = {'/': ('recruitment.html', 'text/html'),
+          '/audition-2027.png': ('audition-2027.png', 'image/png'),
+          '/home': ('index.html', 'text/html'), '/home/': ('index.html', 'text/html'),
+          '/staff': ('staff.html', 'text/html'),
           '/judge': ('judge.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
@@ -835,6 +839,29 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.admin_session_lock:
             return self.server.admin_sessions.get(secret_digest(token), 0) > time.monotonic()
 
+    def share_link(self, path):
+        if path not in ('/home', '/applicant/'):
+            raise RequestError('請選擇要分享的入口。')
+        origin = self.headers.get('Origin', '')
+        if len(origin) > 300 or not re.fullmatch(r'https?://[A-Za-z0-9.\-:\[\]]+', origin):
+            raise RequestError('無法確認網站網址，請從招生管理開啟連結分享。')
+        try:
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            raise RequestError('網站網址格式有誤。') from None
+        if not parsed.hostname or port == 0:
+            raise RequestError('網站網址格式有誤。')
+        try:
+            import qrcode
+        except ImportError:
+            raise RequestError('QR Code 套件尚未安裝，請執行 pip install -r requirements.txt。', 503) from None
+
+        url = origin + path
+        code = qrcode.QRCode(border=4)
+        code.add_data(url)
+        return {'url': url, 'modules': code.get_matrix()}
+
     def get_body(self):
         if self.headers.get_content_type() != 'application/json':
             raise RequestError('請使用 JSON 傳送資料。', 415)
@@ -865,7 +892,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = self.get_body() if self.command == 'POST' else {}
-            if self.path == '/api/events':
+            if self.path == '/api/share-links' and self.command == 'POST':
+                token = self.headers.get('Authorization', '').removeprefix('Bearer ')
+                if not self.valid_admin_session(token):
+                    raise RequestError('請重新登入招生管理。', 401)
+                result = self.share_link(body.get('path'))
+            elif self.path == '/api/events':
                 token = self.headers.get('Authorization', '').removeprefix('Bearer ')
                 if not self.valid_admin_session(token):
                     raise RequestError('管理密碼有誤。', 401)

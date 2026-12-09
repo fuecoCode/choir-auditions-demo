@@ -31,6 +31,7 @@ if (applicantQueue && typeof navigator.vibrate === 'function') {
   };
 }
 if (applicantQueue) {
+  document.querySelector('.brand').href = '/applicant/';
   numberEditor.hidden = true;
   document.querySelector('#queue-current-link').href = location.pathname;
 } else if (!projection) {

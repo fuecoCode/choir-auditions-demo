@@ -1,1 +1,2 @@
 psycopg[binary,pool]>=3.2,<4
+qrcode>=7.4,<9

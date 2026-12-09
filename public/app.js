@@ -1219,6 +1219,78 @@ function judgeSlotControls(stage, judgeCount) {
     }, label('考官人數（' + minimum + '–99）', count), submit('儲存' + title)));
 }
 
+function shareLinkPanel(path, title, filename) {
+  const notice = element('p', { role: 'status', className: 'muted' });
+  const retry = button('重新載入 QR Code', () => load(), 'share-qr-retry');
+  retry.hidden = true;
+  const url = new URL(path, location.origin).href;
+  const input = element('input', { type: 'url', readOnly: true, value: url });
+  const copy = button('複製連結', async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        input.select();
+        if (!document.execCommand('copy')) throw new Error();
+      }
+      notify('已複製' + title + '連結');
+    } catch {
+      input.focus();
+      input.select();
+      notify('請複製已選取的連結。');
+    }
+  });
+  const code = element('canvas', { role: 'img', ariaLabel: title + ' QR Code', className: 'share-qr', hidden: true });
+  const save = button('下載 QR Code', () => {
+    element('a', { href: code.toDataURL('image/png'), download: filename }).click();
+  });
+  save.disabled = true;
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const section = panel(element('h2', {}, title + '連結'),
+    local ? element('p', { className: 'muted' },
+      '目前使用本機網址。要分享給其他裝置，請先用它們可連線的伺服器網址開啟招生管理。') : null,
+    element('div', { className: 'stack share-link-content' }, label('分享網址', input), code,
+      element('div', { className: 'row' }, copy, save), notice, retry));
+  let loading = false;
+  let loaded = false;
+
+  async function load() {
+    if (loading || loaded) return;
+    loading = true;
+    retry.disabled = true;
+    notice.textContent = '正在產生 QR Code…';
+    try {
+      const { url: encodedUrl, modules } = await api('share-links', adminKey, { path });
+      if (encodedUrl !== url || !modules?.length) throw new Error('無法取得這個網址的 QR Code。');
+      const scale = 8;
+      code.width = code.height = modules.length * scale;
+      const context = code.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, code.width, code.height);
+      context.fillStyle = '#000';
+      modules.forEach((row, y) => row.forEach((dark, x) => {
+        if (dark) context.fillRect(x * scale, y * scale, scale, scale);
+      }));
+      code.hidden = false;
+      save.disabled = false;
+      loaded = true;
+      retry.hidden = true;
+      notice.textContent = '';
+    } catch (error) {
+      if (error.status === 401 && section.isConnected) {
+        clearStaffSession();
+        return;
+      }
+      notice.textContent = error.message || '暫時無法產生 QR Code。';
+      retry.hidden = false;
+    } finally {
+      loading = false;
+      retry.disabled = false;
+    }
+  }
+  return { section, load };
+}
+
 function adminSections(sections, onActivate) {
   const nav = element('nav', { className: 'admin-nav', ariaLabel: '招生管理功能' });
   const pages = element('div', { className: 'admin-pages' });
@@ -1877,6 +1949,8 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   const interviewLog = resultsUnlocked ? reviewLogPanel(eventId, true) : null;
   const interviewPanel = resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes) : null;
   const queueControl = queueControls(queues);
+  const staffSharing = shareLinkPanel('/home', '工作人員與考官', 'staff-qr.png');
+  const applicantSharing = shareLinkPanel('/applicant/', '面試者', 'applicant-qr.png');
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions, admissionSecondVoices), detail]
       : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
@@ -1894,10 +1968,14 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       panel(devices)],
     ['events', '場次管理', ...eventManagement(events)],
+    ['share-staff', '工作人員連結', staffSharing.section],
+    ['share-applicant', '面試者連結', applicantSharing.section],
   ], section => {
     if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open);
     if (section === 'interview' && interviewLog) queueMicrotask(interviewLog.open);
     if (section === 'queue') queueMicrotask(queueControl.refresh);
+    if (section === 'share-staff') queueMicrotask(staffSharing.load);
+    if (section === 'share-applicant') queueMicrotask(applicantSharing.load);
   });
   app.replaceChildren(
     element('div', { className: 'page-heading' },

@@ -689,73 +689,15 @@ details summary:hover {
 }
 
 /* ==========================================================================
-   Home / Landing Page (/)
+   Staff Home (/home)
    ========================================================================== */
 
 .home {
   max-width: 36rem;
 }
 
-.home-hero {
-  margin-bottom: 1.5rem;
-}
-
-.home-lead {
-  margin: 0.35rem 0 0;
-  color: var(--ink-secondary);
-  font-size: 0.96rem;
-}
-
-.home-applicant {
-  display: grid;
-  gap: 1.2rem;
-  padding: clamp(1.4rem, 5vw, 1.85rem);
-  border-radius: var(--radius-xl);
-  background: linear-gradient(155deg, #175c4b 0%, #0f4135 100%);
-  color: #ffffff;
-  box-shadow: 0 10px 26px rgba(20, 83, 68, 0.18);
-  margin-bottom: 2rem;
-}
-
-.home-applicant h2 {
-  color: #ffffff;
-  font-size: 1.35rem;
-  margin: 0 0 0.35rem;
-}
-
-.home-applicant p {
-  color: rgba(255, 255, 255, 0.85);
-  margin: 0;
-  font-size: 0.95rem;
-}
-
-.home-applicant .action-link.primary {
-  width: 100%;
-  min-height: 3.25rem;
-  justify-content: space-between;
-  padding: 0.75rem 1.2rem;
-  background: #ffffff;
-  border-color: #ffffff;
-  color: var(--green);
-  font-size: 1rem;
-  font-weight: 740;
-  border-radius: var(--radius-md);
-}
-
-.home-applicant .action-link.primary:hover {
-  background: #f3f8f5;
-  color: var(--green-hover);
-}
-
-.home-staff {
-  margin: 0 0 2.25rem;
-}
-
-.home-staff h2 {
-  font-size: 0.875rem;
-  font-weight: 660;
-  color: var(--ink-secondary);
-  margin-bottom: 0.7rem;
+.home-staff h1 {
+  margin-bottom: 0.9rem;
 }
 
 .home-list {
@@ -2651,4 +2593,42 @@ th {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.recruitment-page {
+  background: #0a042a;
+}
+
+.recruitment-poster {
+  width: min(100%, 45rem);
+  margin-inline: auto;
+  padding: 0 0 max(1.5rem, env(safe-area-inset-bottom));
+  text-align: center;
+}
+
+.recruitment-poster img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.recruitment-poster .action-link {
+  margin-top: 0.5rem;
+  background: #e5d585;
+  border-color: #e5d585;
+  color: #0a042a;
+}
+
+.share-link-content {
+  max-width: 32rem;
+}
+
+.share-qr {
+  width: min(100%, 13rem);
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.share-qr-retry[hidden] {
+  display: none;
 }

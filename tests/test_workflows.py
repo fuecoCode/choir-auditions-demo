@@ -42,7 +42,7 @@ class WorkflowTests(unittest.TestCase):
         with closing(server.connect(self.path)) as db:
             yield db, self.event
 
-    def request(self, method, path, body=None, token=None, etag=None):
+    def request(self, method, path, body=None, token=None, etag=None, origin=None):
         request = server.Handler.__new__(server.Handler)
         request.command = method
         request.path = path
@@ -54,6 +54,8 @@ class WorkflowTests(unittest.TestCase):
             request.headers['Authorization'] = 'Bearer ' + token
         if etag:
             request.headers['If-None-Match'] = etag
+        if origin:
+            request.headers['Origin'] = origin
         if body is not None:
             payload = json.dumps(body).encode()
             request.headers['Content-Type'] = 'application/json'
@@ -73,6 +75,56 @@ class WorkflowTests(unittest.TestCase):
     def import_roster(self, csv, **options):
         return self.request('POST', '/api/import',
                             {'csv': csv, 'password': 'operations-test', **options}, self.admin_token)
+
+    def test_share_link_requires_staff_and_returns_only_the_selected_entry(self):
+        endpoint = '/api/share-links'
+        origin = 'http://192.0.2.10:8000'
+        self.assertEqual(self.request('POST', endpoint, {'path': '/home'}, origin=origin)[0], 401)
+        self.assertEqual(self.request('POST', endpoint, {'path': '/home'}, self.admin_token)[0], 400)
+        self.assertEqual(self.request('POST', endpoint, {'path': '/home'}, self.admin_token,
+                                      origin=origin + '/staff')[0], 400)
+        self.assertEqual(self.request('POST', endpoint, {'path': '/staff'}, self.admin_token, origin=origin)[0], 400)
+
+        matrices = []
+        for path in ('/home', '/applicant/'):
+            with self.subTest(path=path):
+                status, result, _ = self.request('POST', endpoint, {'path': path}, self.admin_token, origin=origin)
+                self.assertEqual(status, 200)
+                self.assertEqual(set(result), {'url', 'modules'})
+                self.assertEqual(result['url'], origin + path)
+                modules = result['modules']
+                self.assertTrue(all(len(row) == len(modules) for row in modules))
+                self.assertFalse(any(any(row) for row in modules[:4]))
+                self.assertTrue(any(any(row) for row in modules))
+                matrices.append(modules)
+        self.assertNotEqual(*matrices)
+
+    def test_public_recruitment_and_applicant_pages_do_not_link_to_staff(self):
+        for path in ('/', '/applicant/', '/applicant/questionnaire/', '/applicant/queue/', '/queue'):
+            with self.subTest(path=path):
+                status, html, _ = self.request('GET', path)
+                self.assertEqual(status, 200)
+                for entry in (b'href="/home', b'href="/staff', b'href="/judge'):
+                    self.assertNotIn(entry, html)
+
+        _, recruitment, _ = self.request('GET', '/')
+        self.assertIn(b'src="/audition-2027.png"', recruitment)
+        self.assertIn(b'href="/applicant/"', recruitment)
+        self.assertNotIn(b'forms.gle', recruitment)
+        for path in ('/applicant/', '/applicant/questionnaire/'):
+            _, html, _ = self.request('GET', path)
+            self.assertIn(b'class="brand" href="/applicant/"', html)
+        status, poster, headers = self.request('GET', '/audition-2027.png')
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Content-Type'], 'image/png')
+        self.assertTrue(poster.startswith(b'\x89PNG'))
+
+        for path in ('/home', '/home/'):
+            status, html, _ = self.request('GET', path)
+            self.assertEqual(status, 200)
+            self.assertIn(b'href="/staff"', html)
+            self.assertIn(b'href="/judge?stage=audition"', html)
+            self.assertNotIn(b'href="/applicant/', html)
 
     def test_import_previews_read_only_and_rejects_stale_confirmation(self):
         csv = '受試編號,姓名\n1,甲\n'
