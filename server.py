@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -35,6 +35,7 @@ LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
 APPLICANT_SESSION_SECONDS = 8 * 60 * 60
+ADMIN_SESSION_SECONDS = 8 * 60 * 60
 FIRST_EVENT = 'default'
 FIRST_EVENT_NAME = '預設場次'
 BASE_SCHEMA = 'choir_auditions'
@@ -106,6 +107,10 @@ def normalize_phone(value):
     phone = re.sub(r'[\s()-]', '', unicodedata.normalize('NFKC', value))
     if phone.startswith('+886'):
         phone = '0' + phone[4:].removeprefix('0')
+    elif re.fullmatch(r'8860?9[0-9]{8}', phone):
+        phone = '0' + phone[3:].removeprefix('0')
+    elif re.fullmatch(r'9[0-9]{8}', phone):
+        phone = '0' + phone
     return phone if re.fullmatch(r'[0-9]{10}', phone) else None
 
 
@@ -126,9 +131,18 @@ def applicant_email(answers):
                  if normalize(label) in ('電子郵件地址', '電子郵件', '信箱', 'email', 'e-mail')), None)
 
 
-def applicant_matches_credential(record, credential):
-    kind, value = credential
-    return (applicant_email(record['answers']) if kind == 'email' else applicant_phone(record['answers'])) == value
+def applicant_credential(answers):
+    return applicant_email(answers), applicant_phone(answers)
+
+
+def index_applicant_credential(db, number, answers):
+    email, phone = applicant_credential(answers)
+    db.execute('INSERT INTO applicant_credentials VALUES (?, ?, ?) ON CONFLICT(applicant) DO UPDATE SET '
+               'email=excluded.email, phone=excluded.phone', (number, email or '', phone or ''))
+
+
+def secret_digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def parse_roster(source, existing=(), removed=()):
@@ -199,31 +213,64 @@ class LoginAttemptLimit:
     def __init__(self):
         self.lock = threading.Lock()
         self.window = 0
-        self.by_ip = {}
+        self.by_key = {}
         self.total = 0
+        self.pending = {}
+        self.pending_total = 0
 
-    def allow(self, ip):
+    def _reset_if_expired(self, now):
+        if now >= self.window + LOGIN_WINDOW_SECONDS:
+            self.window = now
+            self.by_key.clear()
+            self.total = 0
+
+    @contextmanager
+    def verify(self, key, message='驗證次數過多，請稍等一分鐘再試。'):
         with self.lock:
-            now = time.monotonic()
-            if now >= self.window + LOGIN_WINDOW_SECONDS:
-                self.window = now
-                self.by_ip.clear()
-                self.total = 0
-            attempts = self.by_ip.get(ip, 0)
-            if attempts >= LOGIN_ATTEMPTS_PER_IP or self.total >= LOGIN_ATTEMPTS_TOTAL:
-                return False
-            self.by_ip[ip] = attempts + 1
-            self.total += 1
-            return True
+            self._reset_if_expired(time.monotonic())
+            reserved = self.pending.get(key, 0)
+            if (self.by_key.get(key, 0) + reserved >= LOGIN_ATTEMPTS_PER_IP
+                    or self.total + self.pending_total >= LOGIN_ATTEMPTS_TOTAL):
+                raise RequestError(message, 429)
+            self.pending[key] = reserved + 1
+            self.pending_total += 1
+
+        failed = False
+        try:
+            yield
+        except RequestError as error:
+            failed = error.status in (401, 403)
+            raise
+        finally:
+            with self.lock:
+                self._reset_if_expired(time.monotonic())
+                self.pending[key] -= 1
+                if not self.pending[key]:
+                    del self.pending[key]
+                self.pending_total -= 1
+                if failed:
+                    self.by_key[key] = self.by_key.get(key, 0) + 1
+                    self.total += 1
 
 
-def store_roster(db, source):
-    with db:
-        db.execute('BEGIN IMMEDIATE')
-        roster = parse_roster(source, db.execute('SELECT id, answers FROM applicants'),
-                              (row['id'] for row in db.execute('SELECT id FROM removed_applicants')))
-        for number, name, answers in roster:
-            previous = db.execute('SELECT name FROM applicants WHERE id=?', (number,)).fetchone()
+def roster_import_plan(db, source):
+    existing = {row['id']: row for row in db.execute('SELECT id, name, answers FROM applicants')}
+    roster = parse_roster(source, existing.values(),
+                          (row['id'] for row in db.execute('SELECT id FROM removed_applicants')))
+    entries = []
+    versions = []
+    incomplete_logins = []
+    imported = {number for number, _, _ in roster}
+    credentials = {}
+    for number, record in existing.items():
+        if number not in imported:
+            credential = applicant_credential(record['answers'])
+            if all(credential):
+                credentials.setdefault(credential, []).append(number)
+    imported_credentials = set()
+    for number, name, answers in roster:
+        previous = existing.get(number)
+        if previous and previous['name'] != name:
             reviewed = db.execute('SELECT 1 FROM reviews WHERE applicant=? '
                                   'UNION ALL SELECT 1 FROM interview_notes WHERE applicant=? '
                                   'UNION ALL SELECT 1 FROM golden_votes WHERE applicant=? LIMIT 1',
@@ -233,15 +280,42 @@ def store_roster(db, source):
                                       (number, number)).fetchone()
             admitted = db.execute('SELECT 1 FROM admissions WHERE applicant=?', (number,)).fetchone()
             checked_in = db.execute('SELECT 1 FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
-            if previous and previous['name'] != name and (reviewed or photographed or admitted or checked_in):
+            if reviewed or photographed or admitted or checked_in:
                 raise ValueError(f'編號 {number} 已有報到、評分、面談、照片或錄取紀錄，匯入資料的姓名與原資料不同。')
+        before = (previous['name'], previous['answers']) if previous else None
+        action = 'new' if before is None else 'unchanged' if before == (name, answers) else 'updated'
+        entries.append({'id': number, 'name': name, 'action': action})
+        versions.append((number, before))
+        credential = applicant_credential(answers)
+        if all(credential):
+            credentials.setdefault(credential, []).append(number)
+            imported_credentials.add(credential)
+        else:
+            incomplete_logins.append(number)
+    duplicates = sorted(sorted(credentials[credential]) for credential in imported_credentials
+                        if len(credentials[credential]) > 1)
+    fingerprint = secret_digest(json.dumps([roster, versions, duplicates]))
+    return roster, {'entries': entries, 'fingerprint': fingerprint, 'incompleteLogins': incomplete_logins,
+                    'duplicateLogins': duplicates}
+
+
+def store_roster(db, source, *, preview=False, fingerprint=None):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        roster, plan = roster_import_plan(db, source)
+        if preview:
+            return plan
+        if fingerprint is not None and fingerprint != plan['fingerprint']:
+            raise RequestError('名單已更新，請重新預覽再套用。', 409)
+        for number, name, answers in roster:
             db.execute('INSERT INTO applicants VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET '
                        'name=excluded.name, answers=excluded.answers', (number, name, answers))
+            index_applicant_credential(db, number, answers)
     return len(roster)
 
 
 def connect(path):
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
     return db
@@ -273,15 +347,28 @@ def postgres_startup_error(error):
     return '資料庫未提供可安全顯示的錯誤代碼'
 
 
-class PostgresConnection:
-    def __init__(self, url):
-        import psycopg
-        from psycopg.rows import dict_row
+def create_postgres_pool(database_url):
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
 
+    try:
+        return ConnectionPool(
+            database_url, min_size=1, max_size=8, timeout=10, max_waiting=50,
+            kwargs={'autocommit': True, 'row_factory': dict_row, 'connect_timeout': 5, 'sslmode': 'require'},
+            open=True,
+        )
+    except psycopg.Error as exc:
+        raise sqlite3.OperationalError() from exc
+
+
+class PostgresConnection:
+    def __init__(self, pool):
+        import psycopg
+
+        self.pool = pool
         try:
-            self.connection = psycopg.connect(
-                url, autocommit=True, row_factory=dict_row, connect_timeout=5, sslmode='require',
-            )
+            self.connection = pool.getconn()
         except psycopg.Error as exc:
             raise sqlite3.OperationalError() from exc
         try:
@@ -324,7 +411,17 @@ class PostgresConnection:
         self.execute('COMMIT' if exc_type is None else 'ROLLBACK')
 
     def close(self):
-        self.connection.close()
+        import psycopg
+
+        try:
+            if not self.connection.closed and self.connection.info.transaction_status in (
+                psycopg.pq.TransactionStatus.INTRANS, psycopg.pq.TransactionStatus.INERROR
+            ):
+                self.connection.execute('ROLLBACK')
+        except psycopg.Error:
+            pass
+        finally:
+            self.pool.putconn(self.connection)
 
     def executescript(self, script):
         self.execute(script.replace('BLOB', 'BYTEA').replace(
@@ -334,6 +431,8 @@ class PostgresConnection:
 
 
 def initialize(db):
+    if isinstance(db, sqlite3.Connection):
+        db.execute('PRAGMA journal_mode=WAL')
     db.executescript("""
     CREATE TABLE IF NOT EXISTS applicants(id INTEGER PRIMARY KEY, name TEXT NOT NULL, answers TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS removed_applicants(
@@ -389,6 +488,20 @@ def initialize(db):
 
 
 def initialize_event_tables(db):
+    db.execute('CREATE TABLE IF NOT EXISTS applicant_credentials ('
+               'applicant INTEGER PRIMARY KEY REFERENCES applicants(id) ON DELETE CASCADE, '
+               'email TEXT NOT NULL, phone TEXT NOT NULL)')
+    db.execute('CREATE INDEX IF NOT EXISTS applicant_credentials_contact ON applicant_credentials(email, phone)')
+    existing = db.execute("SELECT a.id, a.answers FROM applicants a LEFT JOIN applicant_credentials c "
+                          "ON c.applicant=a.id WHERE c.applicant IS NULL OR c.email='' OR c.phone=''")
+    for record in list(existing):
+        index_applicant_credential(db, record['id'], record['answers'])
+    db.execute('CREATE TABLE IF NOT EXISTS applicant_sessions ('
+               'digest TEXT PRIMARY KEY, applicant INTEGER NOT NULL REFERENCES applicants(id) ON DELETE CASCADE, '
+               'name TEXT NOT NULL, credential TEXT NOT NULL, expires BIGINT NOT NULL)')
+    db.execute('CREATE INDEX IF NOT EXISTS applicant_sessions_expires ON applicant_sessions(expires)')
+    db.execute('CREATE TABLE IF NOT EXISTS results_unlock ('
+               'singleton INTEGER PRIMARY KEY CHECK(singleton = 1))')
     db.execute('CREATE TABLE IF NOT EXISTS questionnaire_supplements ('
                'applicant INTEGER PRIMARY KEY REFERENCES applicants(id), content TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS interview_timer ('
@@ -427,6 +540,9 @@ def initialize_event_tables(db):
     db.execute(f'CREATE TABLE IF NOT EXISTS review_log (id {log_id_type} PRIMARY KEY, '
                'applicant INTEGER NOT NULL, applicant_name TEXT NOT NULL, judge INTEGER NOT NULL, judge_name TEXT NOT NULL, '
                'scores TEXT NOT NULL, notes TEXT NOT NULL, submitted_at TEXT NOT NULL)')
+    db.execute(f'CREATE TABLE IF NOT EXISTS interview_log (id {log_id_type} PRIMARY KEY, '
+               'applicant INTEGER NOT NULL, applicant_name TEXT NOT NULL, judge INTEGER NOT NULL, judge_name TEXT NOT NULL, '
+               'note TEXT NOT NULL, submitted_at TEXT NOT NULL)')
 
 
 def record_golden_vote(db, judge, applicant):
@@ -567,6 +683,8 @@ def initialize_event_catalog(db):
     db.execute('CREATE TABLE IF NOT EXISTS audition_events (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE)')
     db.execute('CREATE TABLE IF NOT EXISTS active_audition_event ('
                'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), event_id TEXT NOT NULL REFERENCES audition_events(id))')
+    db.execute('CREATE TABLE IF NOT EXISTS archived_audition_events ('
+               'event_id TEXT PRIMARY KEY REFERENCES audition_events(id))')
     first = db.execute('SELECT name FROM audition_events WHERE id=?', (FIRST_EVENT,)).fetchone()
     if not first or first['name'] == '原有場次':
         names = {row['name'] for row in db.execute('SELECT name FROM audition_events')}
@@ -613,7 +731,9 @@ class EventDatabases:
         with closing(self.connect_catalog()) as db:
             if method == 'GET':
                 db.execute('BEGIN')
-                events = [dict(row) for row in db.execute('SELECT id, name FROM audition_events ORDER BY name')]
+                events = [dict(row) for row in db.execute(
+                    'SELECT e.id, e.name, a.event_id IS NOT NULL AS archived FROM audition_events e '
+                    'LEFT JOIN archived_audition_events a ON a.event_id=e.id ORDER BY e.name')]
                 active = db.execute('SELECT event_id FROM active_audition_event WHERE singleton=1').fetchone()
                 return {'events': events, 'activeEvent': active['event_id']}
             action = body.get('action')
@@ -621,25 +741,44 @@ class EventDatabases:
                 db.execute('BEGIN IMMEDIATE')
                 if action == 'create':
                     return self.create(db, body.get('name'))
-                if action == 'activate':
+                if action in ('activate', 'rename', 'archive', 'restore'):
                     event_id = body.get('event')
                     if not isinstance(event_id, str) or not db.execute(
                         'SELECT 1 FROM audition_events WHERE id=?', (event_id,)
                     ).fetchone():
                         raise RequestError('找不到指定的場次。', 404)
                     active = db.execute('SELECT event_id FROM active_audition_event WHERE singleton=1').fetchone()
+                    if action == 'rename':
+                        name = self.event_name(db, body.get('name'), event_id)
+                        db.execute('UPDATE audition_events SET name=? WHERE id=?', (name, event_id))
+                        return {'event': {'id': event_id, 'name': name}}
+                    if action == 'archive':
+                        if event_id == active['event_id']:
+                            raise RequestError('請先切換至另一個場次，再封存目前場次。', 409)
+                        db.execute('INSERT INTO archived_audition_events VALUES (?) ON CONFLICT(event_id) DO NOTHING',
+                                   (event_id,))
+                        return {'archived': True}
+                    if action == 'restore':
+                        db.execute('DELETE FROM archived_audition_events WHERE event_id=?', (event_id,))
+                        return {'archived': False}
+                    if db.execute('SELECT 1 FROM archived_audition_events WHERE event_id=?', (event_id,)).fetchone():
+                        raise RequestError('請先解除封存，再切換至該場次。', 409)
                     if body.get('previous') != active['event_id']:
                         raise RequestError('目前場次已切換，請重新整理後再操作。', 409)
                     db.execute('UPDATE active_audition_event SET event_id=? WHERE singleton=1', (event_id,))
                     return {'activeEvent': event_id}
                 raise RequestError('請選擇場次操作。')
 
-    def create(self, catalog, name):
+    def event_name(self, catalog, name, event_id=''):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or any(ord(char) < 32 for char in name):
             raise RequestError('場次名稱須為 1 至 80 字。')
         name = name.strip()
-        if catalog.execute('SELECT 1 FROM audition_events WHERE name=?', (name,)).fetchone():
+        if catalog.execute('SELECT 1 FROM audition_events WHERE name=? AND id<>?', (name, event_id)).fetchone():
             raise RequestError('已有同名場次。', 409)
+        return name
+
+    def create(self, catalog, name):
+        name = self.event_name(catalog, name)
         event_id = secrets.token_hex(12)
         if self.sqlite_path is None:
             schema = f'{BASE_SCHEMA}_{event_id}'
@@ -670,15 +809,17 @@ class EventDatabases:
                 catalog.execute(f'SET LOCAL search_path TO {BASE_SCHEMA}')
             else:
                 with closing(connect(self.sqlite_event_path(event_id))) as db, db:
+                    db.execute('PRAGMA journal_mode=WAL')
                     initialize_event_tables(db)
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_content(self, status, content, mime, etag=None):
+    def send_content(self, status, content, mime, etag=None, cache_control='no-store'):
         self.send_response(status)
         self.send_header('Content-Type', mime if mime.startswith('image/') else mime + '; charset=utf-8')
-        self.send_header('Content-Length', str(len(content)))
-        self.send_header('Cache-Control', 'no-store')
+        if status != 304:
+            self.send_header('Content-Length', str(len(content)))
+        self.send_header('Cache-Control', cache_control)
         if etag:
             self.send_header('ETag', etag)
         self.send_header('Referrer-Policy', 'no-referrer')
@@ -687,6 +828,12 @@ class Handler(BaseHTTPRequestHandler):
                          "default-src 'self'; img-src 'self' blob: https:; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(content)
+
+    def valid_admin_session(self, token):
+        if not token.startswith('admin:'):
+            return False
+        with self.server.admin_session_lock:
+            return self.server.admin_sessions.get(secret_digest(token), 0) > time.monotonic()
 
     def get_body(self):
         if self.headers.get_content_type() != 'application/json':
@@ -709,13 +856,18 @@ class Handler(BaseHTTPRequestHandler):
         asset_path = self.path.partition('?')[0]
         if self.command == 'GET' and asset_path in ASSETS:
             filename, mime = ASSETS[asset_path]
-            self.send_content(200, (ROOT / 'public' / filename).read_bytes(), mime)
+            content = (ROOT / 'public' / filename).read_bytes()
+            etag = '"' + hashlib.sha256(content).hexdigest() + '"'
+            if self.headers.get('If-None-Match') == etag:
+                self.send_content(304, b'', mime, etag, 'no-cache')
+            else:
+                self.send_content(200, content, mime, etag, 'no-cache')
             return
         try:
             body = self.get_body() if self.command == 'POST' else {}
             if self.path == '/api/events':
                 token = self.headers.get('Authorization', '').removeprefix('Bearer ')
-                if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
+                if not self.valid_admin_session(token):
                     raise RequestError('管理密碼有誤。', 401)
                 if self.command == 'POST':
                     self.verify_operations_password(body.get('password'))
@@ -757,57 +909,65 @@ class Handler(BaseHTTPRequestHandler):
                                'taken': registrations.get(i + offset, False)}
                               for stage, offset in JUDGE_OFFSETS.items()
                               for i in range(1, judge_count(db, stage) + 1)],
-                    'items': ITEMS, 'notes': NOTES, 'max': self.server.score_max, 'demo': self.server.demo,
+                    'items': ITEMS, 'notes': NOTES, 'voices': ADMISSION_VOICES, 'max': self.server.score_max, 'demo': self.server.demo,
                     'event': self.event}
         if route == ('GET', '/api/queue'):
             db.execute('BEGIN')
             return {**queue_status(db, public=True), 'event': self.event}
         if route == ('POST', '/api/staff-access'):
-            if not self.server.staff_limit.allow(self.client_address[0]):
-                raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            password = body.get('password')
-            supplied = password.encode() if isinstance(password, str) else b''
-            admin = hmac.compare_digest(supplied, self.server.admin_key.encode())
-            judge = hmac.compare_digest(supplied, self.server.judge_password.encode())
-            if not (admin or judge):
-                raise RequestError('工作人員密碼有誤。', 401)
-            return {'admin': admin, 'judge': judge}
+            with self.server.staff_limit.verify(self.client_address[0]):
+                password = body.get('password')
+                supplied = password.encode() if isinstance(password, str) else b''
+                admin = hmac.compare_digest(supplied, self.server.admin_key.encode())
+                judge = hmac.compare_digest(supplied, self.server.judge_password.encode())
+                if not (admin or judge):
+                    raise RequestError('工作人員密碼有誤。', 401)
+            result = {'admin': admin, 'judge': judge}
+            if admin:
+                result['token'] = token = 'admin:' + secrets.token_urlsafe(32)
+                now = time.monotonic()
+                with self.server.admin_session_lock:
+                    sessions = self.server.admin_sessions
+                    for expired in [key for key, expiry in sessions.items() if expiry <= now]:
+                        del sessions[expired]
+                    sessions[secret_digest(token)] = now + ADMIN_SESSION_SECONDS
+            return result
+        if route == ('POST', '/api/staff-logout'):
+            with self.server.admin_session_lock:
+                self.server.admin_sessions.pop(secret_digest(token), None)
+            return {'ok': True}
         if route == ('POST', '/api/applicant'):
-            if not self.server.applicant_limit.allow(self.client_address[0]):
-                raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            contact = body.get('contact') if 'contact' in body else body.get('phone')
-            return self.applicant_login(db, contact)
+            raw_email = body.get('email')
+            email = normalize_email(raw_email)
+            phone = normalize_phone(body.get('phone'))
+            fallback_key = (raw_email.strip().casefold()[:254] if isinstance(raw_email, str) and raw_email.strip()
+                            else (phone or ''))
+            attempt_key = (email or fallback_key) if self.server.render else self.client_address[0]
+            with self.server.applicant_limit.verify(attempt_key):
+                return self.applicant_login(db, email, phone)
         if (self.command == 'GET' and self.path in ('/api/applicant', '/api/applicant-session')
                 or self.path == '/api/applicant-photo'
                 or route in (('POST', '/api/applicant-check-in'), ('POST', '/api/applicant-supplement'))):
-            with self.server.applicant_session_lock:
-                session = self.server.applicant_sessions.get(token)
-            if session and session[4] == self.event['id']:
-                number, name, credential, expires, _ = session
-                if expires > time.monotonic():
-                    record = db.execute('SELECT id, name, answers FROM applicants WHERE id=?', (number,)).fetchone()
-                    if record and record['name'] == name and applicant_matches_credential(record, credential):
-                        if self.path == '/api/applicant-photo':
-                            return self.photo(db, number, token, body, submitted=True)
-                        if route == ('POST', '/api/applicant-check-in'):
-                            return self.check_in(db, number, session)
-                        if route == ('POST', '/api/applicant-supplement'):
-                            return self.save_questionnaire_supplement(db, session, body)
-                        checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?',
-                                             (number,)).fetchone()
-                        queue_number = checkin['number'] if checkin else None
-                        cancelled = self.applicant_cancelled(db, number)
-                        if self.path == '/api/applicant-session':
-                            return {'id': record['id'], 'queueNumber': queue_number, 'cancelled': cancelled,
-                                    'event': self.event}
-                        return {**visible_questionnaire(record, questionnaire_visibility(db),
-                                                        self.server.applicant_fields),
-                                'supplement': questionnaire_supplement(db, number),
-                                'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event}
-            raise RequestError('請重新登入面試者專區。', 401)
+            record = self.applicant_session(db, token)
+            number = record['id']
+            if self.path == '/api/applicant-photo':
+                return self.photo(db, number, token, body, submitted=True)
+            if route == ('POST', '/api/applicant-check-in'):
+                return self.check_in(db, number, token)
+            if route == ('POST', '/api/applicant-supplement'):
+                return self.save_questionnaire_supplement(db, token, body)
+            checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
+            queue_number = checkin['number'] if checkin else None
+            cancelled = self.applicant_cancelled(db, number)
+            if self.path == '/api/applicant-session':
+                return {'id': number, 'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event}
+            return {**visible_questionnaire(record, questionnaire_visibility(db), self.server.applicant_fields),
+                    'supplement': questionnaire_supplement(db, number),
+                    'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event}
         if route == ('POST', '/api/applicant-logout'):
-            with self.server.applicant_session_lock:
-                self.server.applicant_sessions.pop(token, None)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('DELETE FROM applicant_sessions WHERE digest=?', (secret_digest(token),))
             return {'ok': True}
         if route == ('POST', '/api/join'):
             self.check_event_header()
@@ -819,13 +979,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('請選擇有效的考官編號。')
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
                 raise RequestError('請填寫 1 至 40 字的考官姓名。')
-            if not self.server.staff_limit.allow(self.client_address[0]):
-                raise RequestError('驗證次數過多，請稍等一分鐘再試。', 429)
-            password = body.get('password')
-            if not isinstance(password, str) or not hmac.compare_digest(
-                password.encode(), self.server.judge_password.encode()
-            ):
-                raise RequestError('面試官密碼有誤。', 401)
+            with self.server.staff_limit.verify(self.client_address[0]):
+                password = body.get('password')
+                if not isinstance(password, str) or not hmac.compare_digest(
+                    password.encode(), self.server.judge_password.encode()
+                ):
+                    raise RequestError('面試官密碼有誤。', 401)
             judge_token = 'staff:' + secrets.token_urlsafe(32)
             try:
                 with db:
@@ -842,11 +1001,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
-        review_log_path = re.fullmatch(r'/api/review-log(?:\?before=([1-9][0-9]{0,15}))?', self.path)
+        review_log_path = re.fullmatch(r'/api/(review-log|interview-log)(?:\?before=([1-9][0-9]{0,15}))?', self.path)
         if questionnaire or review_log_path or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields', '/api/judge-timer-settings',
                          '/api/applicant-status', '/api/staff-check-in', '/api/queue-control', '/api/judge-timer'):
-            if not token or not hmac.compare_digest(token.encode(), self.server.admin_key.encode()):
+            if not self.valid_admin_session(token):
                 raise RequestError('管理密碼有誤。', 401)
             self.check_event_header()
             if questionnaire and self.command == 'GET':
@@ -875,7 +1034,12 @@ class Handler(BaseHTTPRequestHandler):
                 csv_text = body.get('csv')
                 if not isinstance(csv_text, str):
                     raise RequestError('請上傳 CSV 檔案。')
-                return {'count': store_roster(db, csv_text)}
+                if body.get('preview') is True:
+                    return store_roster(db, csv_text, preview=True)
+                fingerprint = body.get('fingerprint')
+                if not isinstance(fingerprint, str) or not re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+                    raise RequestError('請先預覽名單再套用。')
+                return {'count': store_roster(db, csv_text, fingerprint=fingerprint)}
             if route == ('POST', '/api/release'):
                 number = body.get('id')
                 stage = body.get('stage', 'audition')
@@ -889,24 +1053,26 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute('UPDATE judges SET token=? WHERE id=?', ('released:' + secrets.token_urlsafe(32), number))
                 return {'ok': True}
             if route == ('POST', '/api/results-unlock'):
-                return self.unlock_results(body)
+                return self.unlock_results(db, body)
             if route == ('POST', '/api/results-lock'):
-                with self.server.results_lock:
-                    self.server.unlocked_results.discard(self.event['id'])
+                with self.server.results_lock, db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.execute('DELETE FROM results_unlock WHERE singleton=1')
                 return {'resultsUnlocked': False}
             if review_log_path and self.command == 'GET':
                 with self.server.results_lock:
-                    if self.event['id'] not in self.server.unlocked_results:
-                        raise RequestError('請先解鎖評分紀錄。', 403)
-                    before = int(review_log_path[1]) if review_log_path[1] else None
-                    return self.review_log_page(db, before)
+                    db.execute('BEGIN')
+                    if not self.results_unlocked(db):
+                        raise RequestError('請先解鎖結果。', 403)
+                    before = int(review_log_path[2]) if review_log_path[2] else None
+                    return self.review_log_page(db, before, interview=review_log_path[1] == 'interview-log')
             if self.path in ('/api/results', '/api/results-status'):
                 with self.server.results_lock:
-                    unlocked = self.event['id'] in self.server.unlocked_results
+                    unlocked = self.results_unlocked(db)
                     if route == ('GET', '/api/results-status'):
                         return {'resultsUnlocked': unlocked, 'timers': staff_timer_status(db)}
                     if route == ('GET', '/api/results'):
-                        return self.results(db, unlocked)
+                        return self.results(db)
                     if route == ('POST', '/api/results'):
                         if not unlocked:
                             raise RequestError('請重新解鎖評分總表。', 403)
@@ -954,10 +1120,14 @@ class Handler(BaseHTTPRequestHandler):
         if route == ('GET', '/api/judge-live'):
             db.execute('BEGIN')
             now = time.time_ns() // 1_000_000
-            return {**queue_status(db, public=True), 'supplements': questionnaire_supplements(db),
-                    'timers': {stage_of_judge: judge_timer_status(
-                        db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage_of_judge,)).fetchone(),
-                        now)}}
+            supplements = questionnaire_supplements(db)
+            version = secret_digest(json.dumps(supplements, sort_keys=True, ensure_ascii=False))
+            result = {**queue_status(db, public=True), 'supplementsVersion': version,
+                      'timers': {stage_of_judge: judge_timer_status(
+                          db.execute('SELECT * FROM judge_timers WHERE stage=?', (stage_of_judge,)).fetchone(), now)}}
+            if self.headers.get('X-Choir-Supplements') != version:
+                result['supplements'] = supplements
+            return result
         if photo_path:
             return self.photo(db, int(photo_path[1]), token, body)
         if route == ('GET', '/api/roster'):
@@ -1035,16 +1205,22 @@ class Handler(BaseHTTPRequestHandler):
                        'WHERE r.applicant=? AND r.judge=?', (applicant, judge['id']))
         return {'ok': True}
 
-    def review_log_page(self, db, before):
-        columns = ('SELECT id, applicant, applicant_name AS "applicantName", judge, judge_name AS "judgeName", '
-                   'scores, notes, submitted_at AS "submittedAt" FROM review_log ')
+    def review_log_page(self, db, before, *, interview=False):
+        details = 'note, submitted_at AS "submittedAt" FROM interview_log ' if interview else (
+            'scores, notes, submitted_at AS "submittedAt" FROM review_log ')
+        columns = ('SELECT id, applicant, applicant_name AS "applicantName", judge, judge_name AS "judgeName", ' + details)
         limit = REVIEW_LOG_PAGE_SIZE + 1
         if before is None:
             rows = db.execute(columns + 'ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
         else:
             rows = db.execute(columns + 'WHERE id<? ORDER BY id DESC LIMIT ?', (before, limit)).fetchall()
-        entries = [dict(row) | {'scores': json.loads(row['scores']), 'notes': ranked_notes(json.loads(row['notes']))}
-                   for row in rows[:REVIEW_LOG_PAGE_SIZE]]
+        entries = [dict(row) for row in rows[:REVIEW_LOG_PAGE_SIZE]]
+        for entry in entries:
+            if interview:
+                entry['judge'] -= JUDGE_OFFSETS['interview']
+            else:
+                entry['scores'] = json.loads(entry['scores'])
+                entry['notes'] = ranked_notes(json.loads(entry['notes']))
         return {'entries': entries, 'nextBefore': entries[-1]['id'] if len(rows) == limit else None}
 
     def update_timer(self, db, body):
@@ -1095,6 +1271,10 @@ class Handler(BaseHTTPRequestHandler):
                                 'updated=CURRENT_TIMESTAMP', (applicant, note.strip(), token))
             if not cursor.rowcount:
                 raise RequestError('考官裝置已變更，請重新進入。', 401)
+            db.execute('INSERT INTO interview_log (applicant, applicant_name, judge, judge_name, note, submitted_at) '
+                       'SELECT n.applicant, a.name, n.judge, j.name, n.note, n.updated FROM interview_notes n '
+                       'JOIN applicants a ON a.id=n.applicant JOIN judges j ON j.id=n.judge '
+                       'WHERE n.applicant=? AND j.token=?', (applicant, token))
         return {'ok': True}
 
     def update_judge_slots(self, db, count, stage):
@@ -1124,20 +1304,16 @@ class Handler(BaseHTTPRequestHandler):
         if expected != self.event['id']:
             raise RequestError('目前場次已切換，請重新整理後再操作。', 409)
 
-    def save_questionnaire_supplement(self, db, session, body):
+    def save_questionnaire_supplement(self, db, token, body):
         content, previous = body.get('supplement'), body.get('previous')
         if not isinstance(content, str) or len(content.encode('utf-16-le', errors='surrogatepass')) // 2 > MAX_SUPPLEMENT_LENGTH or '\x00' in content:
             raise RequestError(f'補充說明最多 {MAX_SUPPLEMENT_LENGTH:,} 字。')
         if not isinstance(previous, str):
             raise RequestError('請重新載入問卷後再儲存。')
         content = content.strip()
-        applicant, name, credential, expires, event = session
         with db:
             db.execute('BEGIN IMMEDIATE')
-            record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
-            if (expires <= time.monotonic() or event != self.event['id'] or not record or record['name'] != name
-                    or not applicant_matches_credential(record, credential)):
-                raise RequestError('請重新登入面試者專區。', 401)
+            applicant = self.applicant_session(db, token)['id']
             saved = questionnaire_supplement(db, applicant)
             if saved != previous and saved != content:
                 raise RequestError('補充說明已在其他頁面更新，請重新載入問卷後再儲存。', 409)
@@ -1148,30 +1324,38 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM questionnaire_supplements WHERE applicant=?', (applicant,))
         return {'supplement': content}
 
-    def applicant_login(self, db, entered_contact):
-        error = '找不到符合的報名資料，請輸入報名時填寫的手機號碼或電子郵件。'
-        email = normalize_email(entered_contact)
-        phone = None if email else normalize_phone(entered_contact)
-        if not email and not phone:
+    def applicant_login(self, db, email, phone):
+        error = '找不到符合的報名資料，請核對報名時填寫的電子郵件和手機號碼。'
+        if not email or not phone:
             raise RequestError(error, 401)
-        credential = ('email', email) if email else ('phone', phone)
-        matches = [record for record in db.execute('SELECT id, name, answers FROM applicants')
-                   if applicant_matches_credential(record, credential)]
-        if not matches:
-            raise RequestError(error, 401)
-        if len(matches) > 1:
-            duplicate_message = ('此電子郵件對應多筆報名資料，請改用報名時的手機號碼登入，或洽工作人員協助報到。'
-                                 if email else '此手機號碼對應多筆報名資料，請改用報名時的電子郵件登入。')
-            raise RequestError(duplicate_message, 401)
-        record = matches[0]
+        credential = (email, phone)
         token = 'applicant:' + secrets.token_urlsafe(32)
-        now = time.monotonic()
-        with self.server.applicant_session_lock:
-            sessions = self.server.applicant_sessions
-            for expired in [key for key, session in sessions.items() if session[3] <= now]:
-                del sessions[expired]
-            sessions[token] = (record['id'], record['name'], credential, now + APPLICANT_SESSION_SECONDS, self.event['id'])
+        now = int(time.time())
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            matches = list(db.execute('SELECT a.id, a.name FROM applicant_credentials c '
+                                      'JOIN applicants a ON a.id=c.applicant WHERE c.email=? AND c.phone=? LIMIT 2',
+                                      credential))
+            if not matches:
+                raise RequestError(error, 401)
+            if len(matches) > 1:
+                raise RequestError('電子郵件與手機號碼對應多筆報名資料，請洽工作人員協助報到。', 401)
+            record = matches[0]
+            db.execute('DELETE FROM applicant_sessions WHERE expires<=?', (now,))
+            db.execute('INSERT INTO applicant_sessions VALUES (?, ?, ?, ?, ?)',
+                       (secret_digest(token), record['id'], record['name'],
+                        secret_digest(json.dumps(credential)), now + APPLICANT_SESSION_SECONDS))
         return {'id': record['id'], 'token': token}
+
+    def applicant_session(self, db, token):
+        record = db.execute('SELECT a.*, s.name AS "sessionName", s.credential FROM applicant_sessions s '
+                            'JOIN applicants a ON a.id=s.applicant WHERE s.digest=? AND s.expires>?',
+                            (secret_digest(token), int(time.time()))).fetchone() if token.startswith('applicant:') else None
+        if (not record or record['name'] != record['sessionName'] or not hmac.compare_digest(
+            secret_digest(json.dumps(applicant_credential(record['answers']))), record['credential']
+        )):
+            raise RequestError('請重新登入面試者專區。', 401)
+        return record
 
     def update_questionnaire_fields(self, db, changes):
         if not isinstance(changes, dict) or any(type(visible) is not bool for visible in changes.values()):
@@ -1211,19 +1395,14 @@ class Handler(BaseHTTPRequestHandler):
         if not jpeg.startswith(b'\xff\xd8\xff') or not jpeg.endswith(b'\xff\xd9'):
             raise RequestError('請上傳 JPEG 照片。')
         if submitted:
-            with self.server.applicant_session_lock:
-                session = self.server.applicant_sessions.get(token)
-                if not session or session[3] <= time.monotonic() or session[4] != self.event['id']:
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if self.applicant_session(db, token)['id'] != applicant:
                     raise RequestError('請重新登入面試者專區。', 401)
-                with db:
-                    db.execute('BEGIN IMMEDIATE')
-                    record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (applicant,)).fetchone()
-                    if not record or record['name'] != session[1] or not applicant_matches_credential(record, session[2]):
-                        raise RequestError('請重新登入面試者專區。', 401)
-                    db.execute('INSERT INTO applicant_submitted_photos VALUES (?, ?) '
-                               'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
-                    db.execute('INSERT INTO applicant_photos(applicant, jpeg) VALUES (?, ?) '
-                               'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
+                db.execute('INSERT INTO applicant_submitted_photos VALUES (?, ?) '
+                           'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
+                db.execute('INSERT INTO applicant_photos(applicant, jpeg) VALUES (?, ?) '
+                           'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
             return {'ok': True}
         with db:
             cursor = db.execute(
@@ -1234,16 +1413,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('應試者不存在或考官裝置已變更，請更新名單。', 404)
         return {'ok': True}
 
-    def check_in(self, db, number, session=None):
+    def check_in(self, db, number, token=None):
         with db:
             db.execute('BEGIN IMMEDIATE')
-            record = db.execute('SELECT name, answers FROM applicants WHERE id=?', (number,)).fetchone()
-            if session is not None:
-                _, name, credential, expires, _ = session
-                if (expires <= time.monotonic() or not record or record['name'] != name
-                        or not applicant_matches_credential(record, credential)):
+            if token is not None:
+                if self.applicant_session(db, token)['id'] != number:
                     raise RequestError('請重新登入面試者專區。', 401)
-            elif not record:
+            elif not db.execute('SELECT 1 FROM applicants WHERE id=?', (number,)).fetchone():
                 raise RequestError('名單中找不到這位應試者。', 404)
             checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
             if self.applicant_cancelled(db, number):
@@ -1343,20 +1519,23 @@ class Handler(BaseHTTPRequestHandler):
             return queue_status(db)
 
     def verify_operations_password(self, password):
-        if not self.server.results_limit.allow(self.client_address[0]):
-            raise RequestError('密碼驗證次數過多，請稍後再試。', 429)
-        if not isinstance(password, str) or not hmac.compare_digest(
-            password.encode(), self.server.results_password.encode()
-        ):
-            raise RequestError('招生操作密碼有誤。', 403)
+        with self.server.results_limit.verify(self.client_address[0], '密碼驗證次數過多，請稍後再試。'):
+            if not isinstance(password, str) or not hmac.compare_digest(
+                password.encode(), self.server.results_password.encode()
+            ):
+                raise RequestError('招生操作密碼有誤。', 403)
 
-    def unlock_results(self, body):
+    def unlock_results(self, db, body):
         if body.get('finished') is not True:
             raise RequestError('請先確認本場測試已結束。')
         self.verify_operations_password(body.get('password'))
-        with self.server.results_lock:
-            self.server.unlocked_results.add(self.event['id'])
+        with self.server.results_lock, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT INTO results_unlock VALUES (1) ON CONFLICT(singleton) DO NOTHING')
         return {'resultsUnlocked': True}
+
+    def results_unlocked(self, db):
+        return db.execute('SELECT 1 FROM results_unlock WHERE singleton=1').fetchone() is not None
 
     def save_admissions(self, db, body):
         admissions = body.get('admissions')
@@ -1367,6 +1546,8 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('請確認受試編號並為每位錄取者選擇最終聲部。')
         with db:
             db.execute('BEGIN IMMEDIATE')
+            if not self.results_unlocked(db):
+                raise RequestError('請重新解鎖評分總表。', 403)
             saved = admission_list(db)
             saved_seconds = saved['admissionSecondVoices']
             editing_seconds = 'admissionSecondVoices' in body
@@ -1426,14 +1607,15 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('找不到這位應試者。', 404)
         result = {**visible_questionnaire(person, questionnaire_visibility(db)),
                   'supplement': questionnaire_supplement(db, applicant)}
-        if self.event['id'] in self.server.unlocked_results:
+        if self.results_unlocked(db):
             notes, reviews, golden_counts = self.result_records(db, applicant)
             result['results'] = {'judges': self.result_judges(db), 'interviewNotes': notes,
                                  'reviews': reviews.get(applicant, []), 'goldenCount': golden_counts.get(applicant, 0)}
         return result
 
-    def results(self, db, unlocked):
+    def results(self, db):
         db.execute('BEGIN')
+        unlocked = self.results_unlocked(db)
         judges = self.result_judges(db)
         timers = staff_timer_status(db)
         result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
@@ -1501,9 +1683,11 @@ def main():
             not isinstance(field, str) or not field.strip() for field in applicant_fields
         ):
             parser.error('問卷欄位設定須為非空白標題的 JSON 字串陣列。')
+    pool = None
     if database_url:
         try:
-            import psycopg
+            import psycopg  # noqa: F401
+            import psycopg_pool  # noqa: F401
         except ImportError:
             parser.error('使用 PostgreSQL 前請執行 pip install -r requirements.txt。')
     else:
@@ -1511,11 +1695,13 @@ def main():
         args.db.parent.mkdir(parents=True, exist_ok=True)
 
     def connect_db():
-        return PostgresConnection(database_url) if database_url else connect(args.db)
+        return PostgresConnection(pool) if pool is not None else connect(args.db)
 
     events = EventDatabases(connect_db, args.db, args.score_max, args.judges or 3)
     database_stage = '連線及設定工作階段'
     try:
+        if database_url:
+            pool = create_postgres_pool(database_url)
         with closing(connect_db()) as db:
             database_stage = '初始化資料庫結構與場次設定'
             if not database_url:
@@ -1542,21 +1728,24 @@ def main():
             if not config and args.demo:
                 store_roster(db, (ROOT / 'demo.csv').read_text(encoding='utf-8'))
     except sqlite3.Error as exc:
+        if pool is not None:
+            pool.close()
         if database_url:
             parser.error(f'PostgreSQL 啟動失敗（{database_stage}）：{postgres_startup_error(exc)}。')
         parser.error('無法連線或初始化資料庫，請確認資料庫連線設定、連線權限及服務狀態。')
-    with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+    pool_lifetime = closing(pool) if pool is not None else nullcontext()
+    with pool_lifetime, ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.events = events
         server.score_max = args.score_max
         server.demo = args.demo
         server.applicant_fields = None if applicant_fields is None else frozenset(map(normalize, applicant_fields))
         server.applicant_limit = LoginAttemptLimit()
-        server.applicant_sessions = {}
-        server.applicant_session_lock = threading.Lock()
+        server.render = args.render
         server.staff_limit = LoginAttemptLimit()
+        server.admin_sessions = {}
+        server.admin_session_lock = threading.Lock()
         server.results_limit = LoginAttemptLimit()
         server.results_lock = threading.Lock()
-        server.unlocked_results = set()
         server.results_password = results_password or ('demo-results' if args.demo else secrets.token_urlsafe(18))
         server.judge_password = judge_password or ('demo' if args.demo else secrets.token_urlsafe(18))
         server.admin_key = admin_password or ('demo' if args.demo else secrets.token_urlsafe(18))

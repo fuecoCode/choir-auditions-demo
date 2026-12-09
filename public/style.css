@@ -353,7 +353,7 @@ small {
   gap: 1.15rem;
 }
 
-.stack[hidden], .stack-lg[hidden] {
+.stack[hidden], .stack-lg[hidden], .review-draft-controls[hidden] {
   display: none;
 }
 
@@ -1397,6 +1397,27 @@ details summary:hover {
   margin-top: 1.25rem;
   font-size: 0.84rem;
   color: var(--ink-subtle);
+}
+
+.queue-projection #ticket-panel,
+.queue-projection .site-nav {
+  display: none;
+}
+
+.queue-projection .queue-page {
+  max-width: 94vw;
+}
+
+.queue-projection .queue-number {
+  font-size: clamp(3rem, 9vw, 10rem);
+}
+
+#queue-status.is-error {
+  color: var(--danger);
+}
+
+#queue-status.is-error::before {
+  background: var(--danger);
 }
 
 #queue-status::before {

@@ -4,6 +4,7 @@ const stageParam = new URLSearchParams(location.search).get('stage');
 const judgeStage = workspace === 'judge' && ['audition', 'interview'].includes(stageParam) ? stageParam : null;
 const judgeTokenKey = 'choir-judge-' + judgeStage;
 const passwordStorageKey = 'choir-' + workspace + '-password';
+const adminSessionKey = 'choir-admin-session';
 const staffNav = document.querySelector('#staff-nav');
 let access;
 let staffPassword = '';
@@ -16,7 +17,8 @@ let adminSection = sessionStorage.getItem('choir-admin-section') || 'results';
 let dirty = false;
 let noticeTimer;
 let viewRequest = 0;
-let scoreExclusions = null;
+let judgeAlertAudio;
+let judgeAlertEnabled = false;
 
 function element(tag, properties = {}, ...children) {
   const node = document.createElement(tag);
@@ -44,8 +46,7 @@ const judgeStages = { audition: '試唱', interview: '面試' };
 const number = id => String(id).padStart(2, '0');
 const queueLabel = person => person?.queueNumber == null ? '尚未報到' : number(person.queueNumber) + ' 號';
 
-async function api(path, token, body, eventId = config?.event?.id) {
-  const headers = {};
+async function api(path, token, body, eventId = config?.event?.id, headers = {}) {
   if (token) headers.Authorization = 'Bearer ' + token;
   if (eventId) headers['X-Choir-Event'] = eventId;
   if (body) headers['Content-Type'] = 'application/json';
@@ -70,7 +71,8 @@ function formWith(action, ...children) {
   form.onsubmit = async event => {
     event.preventDefault();
     error.textContent = '';
-    const control = form.querySelector('[type=submit]');
+    const control = event.submitter ?? form.querySelector('[type=submit]:not([hidden])');
+    if (control.disabled) return;
     control.disabled = true;
     try { await action(); }
     catch (failure) { error.textContent = failure.message; }
@@ -198,8 +200,8 @@ function clearStaffSession() {
   staffPassword = '';
   staffNav.hidden = true;
   adminKey = '';
-  scoreExclusions = null;
   sessionStorage.removeItem(passwordStorageKey);
+  if (workspace === 'admin') sessionStorage.removeItem(adminSessionKey);
   clearTimeout(resultsStatusTimer);
   showStaffLogin();
 }
@@ -207,7 +209,19 @@ function clearStaffSession() {
 const staffLogout = document.querySelector('#staff-logout');
 staffLogout.onclick = async () => {
   if (!mayLeave()) return;
-  if (workspace !== 'judge' || !judgeToken || !config) {
+  if (workspace === 'admin') {
+    staffLogout.disabled = true;
+    try {
+      if (adminKey) await api('staff-logout', adminKey, {});
+      clearStaffSession();
+    } catch (error) {
+      notify(error.message || '目前無法登出，請再試一次。');
+    } finally {
+      staffLogout.disabled = false;
+    }
+    return;
+  }
+  if (!judgeToken || !config) {
     clearStaffSession();
     return;
   }
@@ -468,7 +482,25 @@ function floatingTimerPanel(id, title, content) {
   return { section, setLabel };
 }
 
-function judgeQueueStatus(updateSupplements) {
+let openingCalled = false;
+
+async function openCalledApplicant(current) {
+  if (openingCalled || !mayLeave()) return;
+  openingCalled = true;
+  try {
+    const latest = await api('roster', judgeToken);
+    const person = latest.applicants.find(person => person.queueNumber === current && !person.cancelled);
+    if (!person) throw new Error('目前叫號已更新，請確認號碼。');
+    dirty = false;
+    showReview(latest.judge, person, latest.applicants.find(person => person.id === latest.judge.goldenApplicant));
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    openingCalled = false;
+  }
+}
+
+function judgeQueueStatus(updateSupplements, activeQueueNumber = null) {
   const eventId = config.event.id;
   const token = judgeToken;
   const values = {};
@@ -479,6 +511,26 @@ function judgeQueueStatus(updateSupplements) {
   });
   const notice = element('p', { className: 'judge-queue-notice' }, '載入中…');
   const timer = judgeTimer(judgeStage, timerStages[judgeStage]);
+  let timerFinished = null;
+  let supplementsVersion = '';
+  const AudioContextType = window.AudioContext || window.webkitAudioContext;
+  const sound = AudioContextType ? button('計時提示音', async () => {
+    if (!judgeAlertEnabled) {
+      try {
+        judgeAlertAudio ??= new AudioContextType();
+        await judgeAlertAudio.resume();
+      } catch {
+        notify('此裝置目前無法啟用提示音。');
+        return;
+      }
+    }
+    judgeAlertEnabled = !judgeAlertEnabled;
+    sound.setAttribute('aria-pressed', String(judgeAlertEnabled));
+  }, 'compact-button') : null;
+  if (sound) {
+    sound.setAttribute('aria-pressed', String(judgeAlertEnabled));
+    timer.section.append(sound);
+  }
   const floatingTimer = floatingTimerPanel('judge-timer-panel', timerStages[judgeStage] + '計時器', timer.section);
   const strip = element('section', { className: 'judge-queue' },
     element('div', { className: 'judge-queue-head' }, element('h2', {}, '目前叫號'), notice),
@@ -488,15 +540,29 @@ function judgeQueueStatus(updateSupplements) {
 
   function renderTimer() {
     const { label, finished } = timer.render();
-    const alert = judgeStage === 'interview' && finished;
-    floatingTimer.setLabel(alert ? label + ' · 時間到' : label, alert);
+    if (finished && timerFinished === false && judgeAlertEnabled && judgeAlertAudio?.state === 'running') {
+      const tone = judgeAlertAudio.createOscillator();
+      const volume = judgeAlertAudio.createGain();
+      tone.frequency.value = 660;
+      volume.gain.value = 0.12;
+      tone.connect(volume).connect(judgeAlertAudio.destination);
+      tone.start();
+      tone.stop(judgeAlertAudio.currentTime + 0.35);
+    }
+    if (label) timerFinished = finished;
+    floatingTimer.setLabel(finished ? label + ' · 時間到' : label, finished);
   }
 
   function renderStage(stage, current, available) {
     const value = values[stage];
     const called = current != null;
     const text = called ? number(current) + ' 號' : available ? '尚未叫號' : '—';
-    if (value.textContent !== text) value.textContent = text;
+    const open = called && stage === judgeStage && current !== activeQueueNumber;
+    const stateKey = text + '|' + open;
+    if (value.dataset.state !== stateKey) {
+      value.dataset.state = stateKey;
+      value.replaceChildren(open ? button(text, () => openCalledApplicant(current), 'compact-button') : text);
+    }
     value.classList.toggle('is-called', called);
   }
   async function refresh() {
@@ -505,7 +571,7 @@ function judgeQueueStatus(updateSupplements) {
     let queue;
     const sentAt = performance.now();
     try {
-      queue = await api('judge-live', token, undefined, eventId);
+      queue = await api('judge-live', token, undefined, eventId, { 'X-Choir-Supplements': supplementsVersion });
     } catch (error) {
       message = error.status === 409 ? '場次已切換，請更新名單。' : '暫時無法取得目前叫號。';
     }
@@ -514,7 +580,10 @@ function judgeQueueStatus(updateSupplements) {
     renderTimer();
     renderStage('interview', queue?.interview.current, Boolean(queue));
     renderStage('audition', queue?.audition.current, Boolean(queue));
-    if (queue) updateSupplements(queue.supplements);
+    if (queue?.supplements) {
+      updateSupplements(queue.supplements);
+      supplementsVersion = queue.supplementsVersion;
+    }
     if (notice.textContent !== message) notice.textContent = message;
     setTimeout(refresh, 5000);
   }
@@ -612,7 +681,7 @@ const pitchOptions = Array.from({ length: 49 }, (_, i) => {
   const pitch = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][i % 12];
   return pitch + (2 + Math.floor(i / 12));
 });
-const voiceOptions = ['Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2'];
+
 const voiceKey = voice => voice.replace(/\s+/g, '').toLowerCase();
 
 function pitchField(title, saved) {
@@ -639,20 +708,88 @@ function pitchField(title, saved) {
   return {
     control: element('div', { className: 'pitch-field' }, label(title, select), customLabel),
     value: () => select.value === 'custom' ? custom.value.trim() : select.value,
+    draftValue: () => [select.value, custom.value],
+    restoreDraft: ([choice, text]) => {
+      select.value = choice;
+      custom.value = text;
+      update();
+    },
   };
+}
+
+function reviewDraft(judge, person, read, restore) {
+  const key = 'choir-draft:' + JSON.stringify([config.event.id, judge.stage, judge.id, person.id]);
+  const base = JSON.stringify([judge.name, person.name, person.review ?? null]);
+  const initialValues = JSON.stringify(read());
+  const status = element('small', { className: 'muted', role: 'status' });
+  const discard = button('捨棄草稿', () => {
+    if (!confirm('要捨棄這份尚未儲存的草稿嗎？')) return;
+    restore(JSON.parse(initialValues));
+    clear();
+    dirty = false;
+    notify('已捨棄草稿');
+  }, 'compact-button ghost');
+  const controls = element('div', { className: 'row review-draft-controls', hidden: true }, status, discard);
+
+  function clear() {
+    try { localStorage.removeItem(key); } catch {}
+    status.textContent = '';
+    controls.hidden = true;
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (saved?.base === base && Date.now() - saved.time < 24 * 60 * 60 * 1000 && Array.isArray(saved.values)) {
+      if (restore(saved.values) !== false && JSON.stringify(read()) !== initialValues) {
+        dirty = true;
+        status.textContent = '已還原此裝置上的草稿。';
+        controls.hidden = false;
+      } else {
+        clear();
+      }
+    } else if (saved) clear();
+  } catch { clear(); }
+
+  function save() {
+    const values = read();
+    if (JSON.stringify(values) === initialValues) {
+      clear();
+      dirty = false;
+      return;
+    }
+    dirty = true;
+    controls.hidden = false;
+    try {
+      localStorage.setItem(key, JSON.stringify({ base, time: Date.now(), values }));
+      if (!status.textContent) status.textContent = '草稿已暫存在此裝置。';
+    } catch {
+      status.textContent = '無法暫存草稿，請在離開前儲存。';
+    }
+  }
+  return { controls, save, clear };
 }
 
 function showReview(judge, person, goldenPerson) {
   window.scrollTo(0, 0);
   if (judge.stage === 'interview') {
     const note = element('textarea', { required: true, maxLength: 1000, placeholder: '記錄面談重點、印象或建議…', value: person.review?.note ?? '' });
+    const draft = reviewDraft(judge, person, () => [note.value], values => {
+      if (values.length !== 1 || typeof values[0] !== 'string') return false;
+      note.value = values[0];
+      return true;
+    });
     const form = formWith(async () => {
-      await api('interview-note', judgeToken, { applicant: person.id, note: note.value.trim() });
+      note.readOnly = true;
+      try {
+        await api('interview-note', judgeToken, { applicant: person.id, note: note.value.trim() });
+      } finally {
+        note.readOnly = false;
+      }
+      draft.clear();
       dirty = false;
       notify('面談紀錄已儲存');
       await show();
-    }, label('面談內容', note), element('div', { className: 'row review-actions' }, submit(person.review ? '更新面談紀錄' : '儲存面談紀錄')));
-    form.oninput = () => { dirty = true; };
+    }, label('面談內容', note), draft.controls, element('div', { className: 'row review-actions' }, submit(person.review ? '更新面談紀錄' : '儲存面談紀錄')));
+    form.oninput = draft.save;
     showJudgeForm(judge, person, panel(element('h2', {}, '面談紀錄'), form));
     return;
   }
@@ -660,9 +797,9 @@ function showReview(judge, person, goldenPerson) {
   const pitches = config.notes.slice(0, 2).map((title, i) => pitchField(title, savedNotes[i] ?? ''));
   const [firstVoice, secondVoice] = [2, 3].map(index => {
     const saved = savedNotes[index] ?? '';
-    const known = voiceOptions.find(voice => voiceKey(voice) === voiceKey(saved));
+    const known = config.voices.find(voice => voiceKey(voice) === voiceKey(saved));
     const legacy = saved && !known ? option(saved, '原紀錄：' + saved) : null;
-    const field = element('select', {}, option('', '未選擇'), voiceOptions.map(value => option(value, value)), legacy);
+    const field = element('select', {}, option('', '未選擇'), config.voices.map(value => option(value, value)), legacy);
     field.value = known ?? saved;
     return field;
   });
@@ -705,7 +842,7 @@ function showReview(judge, person, goldenPerson) {
         : Math.min(config.max, Math.max(1, current + delta));
       select.value = String(next);
       syncTile();
-      dirty = true;
+      draft.save();
       updateTotal();
     }
     select.addEventListener('change', syncTile);
@@ -713,6 +850,12 @@ function showReview(judge, person, goldenPerson) {
     return tile;
   });
   const total = element('output', { className: 'summary' });
+  function updateTotal() {
+    const ready = scores.every(field => field.validity.valid);
+    total.classList.toggle('is-ready', ready);
+    total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +
+      ' / ' + config.max * scores.length : '填完各項後顯示合計';
+  }
   const goldenWarning = element('p', { id: 'golden-warning' });
   const golden = button('★ 送出 Golden', async () => {
     if (!confirm('確定將本場唯一一票 Golden 給「' + person.name + '」？送出後無法撤回或修改。')) return;
@@ -740,12 +883,30 @@ function showReview(judge, person, goldenPerson) {
   renderGolden();
   const goldenPanel = element('section', { className: 'golden-panel', ariaLabel: 'Golden' },
     goldenWarning, golden);
+  const fields = [...scores, firstVoice, secondVoice, ...comments];
+  const readDraft = () => [...pitches.map(pitch => pitch.draftValue()), ...fields.map(field => field.value)];
+  const draft = reviewDraft(judge, person, readDraft, values => {
+    if (values.length !== pitches.length + fields.length) return false;
+    if (pitches.some((_, index) => !Array.isArray(values[index]) || values[index].length !== 2)) return false;
+    pitches.forEach((pitch, index) => pitch.restoreDraft(values[index]));
+    fields.forEach((field, index) => { field.value = values[pitches.length + index]; });
+    updateVoiceChoices();
+    scores.forEach(field => field.dispatchEvent(new Event('change')));
+    updateTotal();
+    return true;
+  });
   const save = submit(person.review ? '更新評分' : '儲存評分');
   const form = formWith(async () => {
-    await api('review', judgeToken, {
-      applicant: person.id, scores: scores.map(select => Number(select.value)),
-      notes: [...pitches.map(pitch => pitch.value()), firstVoice.value, secondVoice.value, ...comments.map(input => input.value.trim())],
-    });
+    form.inert = true;
+    try {
+      await api('review', judgeToken, {
+        applicant: person.id, scores: scores.map(select => Number(select.value)),
+        notes: [...pitches.map(pitch => pitch.value()), firstVoice.value, secondVoice.value, ...comments.map(input => input.value.trim())],
+      });
+    } finally {
+      form.inert = false;
+    }
+    draft.clear();
     dirty = false;
     notify('評分已儲存');
     await show();
@@ -755,14 +916,9 @@ function showReview(judge, person, goldenPerson) {
     element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
     element('div', { className: 'range' }, label(config.notes[2], firstVoice), label(config.notes[3], secondVoice))),
   comments.length ? fieldGroup('評語', ...comments.map((field, i) => label(config.notes[i + 4], field))) : null,
-  element('div', { className: 'row review-actions' }, save));
-  function updateTotal() {
-    const ready = scores.every(field => field.validity.valid);
-    total.classList.toggle('is-ready', ready);
-    total.textContent = ready ? '合計 ' + scores.reduce((sum, select) => sum + Number(select.value), 0) +
-      ' / ' + config.max * scores.length : '填完各項後顯示合計';
-  }
-  form.oninput = () => { dirty = true; updateTotal(); };
+  draft.controls, element('div', { className: 'row review-actions' }, save));
+  form.oninput = () => { draft.save(); updateTotal(); };
+  form.onchange = () => { draft.save(); updateTotal(); };
   updateTotal();
 
   showJudgeForm(judge, person, panel(element('h2', {}, '考官評分'), form), goldenPanel);
@@ -794,7 +950,8 @@ function showJudgeForm(judge, person, formPanel, goldenPanel) {
     notice.hidden = !text;
   }
   app.replaceChildren(button('← 返回應試名單', () => { if (mayLeave()) show(); }, 'back-button'),
-    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)), judgeQueueStatus(updateSupplements),
+    heading(queueLabel(person) + ' · ' + person.name, judgeLabel(judge)),
+    judgeQueueStatus(updateSupplements, person.queueNumber),
     element('div', { className: 'columns judge-review' },
       panel(element('h2', {}, '應試資料'), photo, notice, questionnaire),
       element('div', {}, formPanel, goldenPanel)));
@@ -804,9 +961,13 @@ async function enterStaff(password) {
   const permissions = await api('staff-access', '', { password });
   if (!permissions[workspace]) throw new Error('此密碼不適用於這個入口。');
   access = true;
-  if (workspace === 'judge') staffPassword = password;
-  else adminKey = password;
-  sessionStorage.setItem(passwordStorageKey, password);
+  if (workspace === 'judge') {
+    staffPassword = password;
+    sessionStorage.setItem(passwordStorageKey, password);
+  } else {
+    adminKey = permissions.token;
+    sessionStorage.setItem(adminSessionKey, adminKey);
+  }
   staffNav.hidden = false;
   await show();
 }
@@ -901,8 +1062,9 @@ function queueControls(queues) {
   const queueLink = element('a', { href: '/queue', target: '_blank', rel: 'noopener', className: 'action-link compact-button right' }, '公開叫號頁 ↗');
   const heading = element('div', { className: 'row queue-section-header' }, element('h2', {}, '現場叫號'), queueLink);
   const status = element('p', { role: 'status', className: 'muted queue-control-status' });
+  const syncStatus = element('p', { role: 'status', className: 'muted queue-control-status' });
   const grid = element('div', { className: 'queue-grid' });
-  const controls = element('div', { className: 'stack' }, heading, status, grid);
+  const controls = element('div', { className: 'stack' }, heading, status, syncStatus, grid);
   const format = person => person ? number(person.number) + ' 號 · ' + person.name : '—';
   let busy = false;
   let polling = false;
@@ -929,6 +1091,7 @@ function queueControls(queues) {
     render();
     try {
       queues = await api('queue', adminKey, { stage, action, applicant, before, revision });
+      syncStatus.textContent = '';
       if (action === 'return') delete insertSelection[stage];
       status.textContent = action === 'undo' ? '已撤銷叫號操作。' :
         action === 'return' ? '已插入候位順序。' : '';
@@ -1008,29 +1171,35 @@ function queueControls(queues) {
     grid.replaceChildren(stageControls('interview', '面試'), stageControls('audition', '試唱'));
   }
 
-  const timer = setInterval(async () => {
-    if (!controls.isConnected) {
-      clearInterval(timer);
-      return;
-    }
-    if (busy || polling || controls.closest('[hidden]')) return;
+  async function refreshQueue() {
+    if (!controls.isConnected || busy || polling || controls.closest('[hidden]')) return;
     polling = true;
     const previousOperation = operation;
     try {
       const latest = await api('queue-control', adminKey);
-      if (previousOperation === operation && JSON.stringify(latest) !== JSON.stringify(queues)) {
+      if (previousOperation !== operation) return;
+      syncStatus.textContent = '';
+      if (JSON.stringify(latest) !== JSON.stringify(queues)) {
         queues = latest;
         render();
       }
     } catch (error) {
-      if (previousOperation === operation) status.textContent = error.status === 409 ? error.message :
+      if (previousOperation === operation) syncStatus.textContent = error.status === 409 ? error.message :
         '暫時無法更新叫號資訊，正在重試。';
     } finally {
       polling = false;
     }
+  }
+
+  const timer = setInterval(() => {
+    if (!controls.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    void refreshQueue();
   }, 3000);
   render();
-  return controls;
+  return { section: controls, refresh: refreshQueue };
 }
 
 function judgeSlotControls(stage, judgeCount) {
@@ -1103,7 +1272,6 @@ function watchResultsStatus(request, unlocked, eventId, syncTimers) {
       const status = await api('results-status', adminKey, undefined, eventId);
       if (request !== viewRequest) return;
       if (status.resultsUnlocked !== unlocked) {
-        if (!status.resultsUnlocked) scoreExclusions = null;
         return show();
       }
       syncTimers?.(status.timers, sentAt);
@@ -1188,14 +1356,17 @@ function judgeReviewDetails(judges, applicants) {
   return { detail, downloadAll: () => download('考官評分明細.csv', [headers, ...ordered.flatMap(([, rows]) => rows)]) };
 }
 
-function reviewLogPanel(eventId) {
-  const headers = ['送出時間（UTC）', '考官', '應試者', ...config.items, '合計', ...config.notes];
-  const table = selectableTable('review-log', headers, ['總評', '備註'], 'review-log-table');
+function reviewLogPanel(eventId, interview = false) {
+  const title = interview ? '面談修改紀錄' : '評分紀錄';
+  const endpoint = interview ? 'interview-log' : 'review-log';
+  const headers = ['送出時間（UTC）', '考官', '應試者',
+    ...(interview ? ['面談內容'] : [...config.items, '合計', ...config.notes])];
+  const table = selectableTable(endpoint, headers, ['總評', '備註', '面談內容'], 'review-log-table');
   const status = element('p', { className: 'muted', role: 'status' });
-  const refresh = button('更新評分紀錄', () => load());
+  const refresh = button('更新' + title, () => load());
   const older = button('載入較早紀錄', () => load(nextBefore));
   older.hidden = true;
-  const section = panel(element('h2', {}, '評分紀錄'),
+  const section = panel(element('h2', {}, title),
     element('div', { className: 'row metrics' }, refresh), table.controls, status, table.content,
     element('div', { className: 'row metrics' }, older));
   let entries = [];
@@ -1206,16 +1377,16 @@ function reviewLogPanel(eventId) {
     refresh.disabled = older.disabled = true;
     status.textContent = '載入中…';
     try {
-      const result = await api('review-log' + (before ? '?before=' + before : ''), adminKey, undefined, eventId);
+      const result = await api(endpoint + (before ? '?before=' + before : ''), adminKey, undefined, eventId);
       if (!section.isConnected) return;
       entries = before ? entries.concat(result.entries) : result.entries;
       nextBefore = result.nextBefore;
       const rows = entries.map(entry => [entry.submittedAt, number(entry.judge) + ' · ' + entry.judgeName,
-        number(entry.applicant) + ' · ' + entry.applicantName, ...entry.scores,
-        entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes]);
+        number(entry.applicant) + ' · ' + entry.applicantName,
+        ...(interview ? [entry.note] : [...entry.scores, entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes])]);
       table.setRows(rows);
       older.hidden = !nextBefore;
-      status.textContent = rows.length ? '已顯示 ' + rows.length + ' 筆評分紀錄。' : '尚未收到評分紀錄。';
+      status.textContent = rows.length ? '已顯示 ' + rows.length + ' 筆。' : '目前沒有紀錄。';
     } catch (error) {
       if (!section.isConnected) return;
       if ([401, 403, 409].includes(error.status)) {
@@ -1253,9 +1424,9 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
       checked: Object.hasOwn(admissions, person.id),
       ariaLabel: '錄取 ' + name });
     const voice = element('select', { ariaLabel: name + '的最終聲部第一順位' },
-      option('', '請選擇'), voiceOptions.map(value => option(value, value)));
+      option('', '請選擇'), config.voices.map(value => option(value, value)));
     const secondVoice = element('select', { ariaLabel: name + '的最終聲部第二順位' },
-      option('', '未選擇'), voiceOptions.map(value => option(value, value)));
+      option('', '未選擇'), config.voices.map(value => option(value, value)));
     voice.value = admissions[person.id] ?? '';
     secondVoice.value = admissionSecondVoices[person.id] ?? '';
     function update() {
@@ -1303,25 +1474,40 @@ function interviewNotesPanel(judges, applicants, notes) {
   const headers = ['報名編號', '稱呼', '考官編號', '考官姓名', '面談內容', '更新時間（UTC）'];
   const rows = notes.map(({ applicant, judge, note, updated }) =>
     [number(applicant), people.get(applicant) ?? '', number(judge), names.get(judge) ?? '', note, updated]);
-  const displayRows = rows.map(([id, name, ...rest]) => [id, questionnaireLink(Number(id), name), ...rest]);
+  const selectedJudge = element('select', {}, option('', '全部考官'),
+    judges.map(judge => option(number(judge.id), number(judge.id) + ' · ' + judge.name)));
+  const progress = element('p', { className: 'muted', role: 'status' });
   const table = selectableTable('interview', headers, ['面談內容'], 'applicant-name-table', '尚未收到面談紀錄。');
-  table.setRows(displayRows);
-  return panel(element('h2', {}, '面談紀錄'),
-    table.controls, table.content,
-    rows.length ? button('下載面談紀錄', () => download('面談紀錄.csv', [headers, ...rows])) : null);
+  let filtered = rows;
+  function render() {
+    filtered = rows.filter(row => !selectedJudge.value || row[2] === selectedJudge.value);
+    const eligible = new Set(applicants.filter(person => !person.cancelled).map(person => number(person.id)));
+    const completed = new Set(filtered.map(row => row[0]).filter(id => eligible.has(id))).size;
+    progress.textContent = (selectedJudge.value ? '此考官已記錄 ' : '至少一位考官已記錄 ') + completed + ' / ' + eligible.size + ' 位';
+    table.setRows(filtered.map(([id, name, ...rest]) => [id, questionnaireLink(Number(id), name), ...rest]));
+  }
+  selectedJudge.onchange = render;
+  render();
+  return {
+    section: panel(element('h2', {}, '面談紀錄'), label('考官', selectedJudge), progress, table.controls, table.content,
+      rows.length ? button('下載目前面談紀錄', () => download('面談紀錄.csv', [headers, ...filtered])) : null),
+    refresh: render,
+  };
 }
 
-function applicantRosterPanel(applicants) {
-  const checkedInCount = applicants.filter(person => person.queueNumber != null).length;
+function applicantRosterPanel(applicants, onChange) {
+  const progress = element('small', { className: 'right' });
+  const eventId = config.event.id;
   const header = element('div', { className: 'row' },
     element('h2', {}, '應試名單'),
-    applicants.length ? element('small', { className: 'right' }, '已報到 ' + checkedInCount + ' / ' + applicants.length) : null);
+    applicants.length ? progress : null);
   if (!applicants.length) return panel(header, element('p', { className: 'muted' }, '目前沒有應試資料。'));
 
   const search = element('input', { type: 'search', placeholder: '搜尋編號、號碼或稱呼…', ariaLabel: '搜尋應試者' });
   const list = element('div', { className: 'admin-roster-list' });
 
   function renderCards() {
+    progress.textContent = '已報到 ' + applicants.filter(person => person.queueNumber != null).length + ' / ' + applicants.length;
     const query = search.value.trim().toLowerCase();
     const matches = applicants.filter(person =>
       !query ||
@@ -1334,8 +1520,10 @@ function applicantRosterPanel(applicants) {
         if (!confirm('確定要為「' + person.name + '」' + action + '？')) return;
         change.disabled = true;
         try {
-          await api('applicant-status', adminKey, { applicant: person.id, cancelled: !person.cancelled });
-          await show();
+          const { cancelled } = await api('applicant-status', adminKey, { applicant: person.id, cancelled: !person.cancelled }, eventId);
+          person.cancelled = cancelled;
+          renderCards();
+          onChange();
           notify(person.name + '已' + (person.cancelled ? '恢復面試' : '取消面試'));
         } catch (error) {
           notify(error.message);
@@ -1350,8 +1538,10 @@ function applicantRosterPanel(applicants) {
           if (!confirm('確定要為「' + person.name + '」報到？')) return;
           checkIn.disabled = true;
           try {
-            const { queueNumber } = await api('staff-check-in', adminKey, { applicant: person.id });
-            await show();
+            const { queueNumber } = await api('staff-check-in', adminKey, { applicant: person.id }, eventId);
+            person.queueNumber = queueNumber;
+            renderCards();
+            onChange();
             notify(person.name + '已報到，叫號號碼為 ' + number(queueNumber) + ' 號。');
           } catch (error) {
             notify(error.message);
@@ -1416,7 +1606,7 @@ function questionnaireSettings(fields) {
 }
 
 function eventManagement({ events, activeEvent }) {
-  const select = element('select', {}, events.map(event => option(event.id, event.name)));
+  const select = element('select', {}, events.filter(event => !event.archived).map(event => option(event.id, event.name)));
   select.value = activeEvent;
   const switchPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
   const activate = formWith(async () => {
@@ -1438,14 +1628,56 @@ function eventManagement({ events, activeEvent }) {
     await show();
     notify('已新增「' + event.name + '」');
   }, label('場次名稱', name), label('招生操作密碼', createPassword), submit('新增場次'));
+  const editEvent = element('select', {}, events.map(event =>
+    option(event.id, event.name + (event.archived ? '（已封存）' : ''))));
+  editEvent.value = activeEvent;
+  const rename = element('input', { required: true, maxLength: 80, autocomplete: 'off' });
+  const editPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
+  const archive = button('封存', async () => {
+    if (!editPassword.reportValidity()) return;
+    const selected = events.find(event => event.id === editEvent.value);
+    archive.disabled = true;
+    try {
+      await api('events', adminKey, {
+        action: selected.archived ? 'restore' : 'archive', event: selected.id, password: editPassword.value,
+      });
+      await show();
+      notify(selected.archived ? '已解除封存' : '已封存場次');
+    } catch (error) {
+      notify(error.message);
+      updateEditor();
+    }
+  });
+  function updateEditor() {
+    const selected = events.find(event => event.id === editEvent.value);
+    rename.value = selected.name;
+    archive.textContent = selected.archived ? '解除封存' : '封存';
+    archive.disabled = selected.id === activeEvent;
+  }
+  editEvent.onchange = updateEditor;
+  updateEditor();
+  const edit = formWith(async () => {
+    await api('events', adminKey, {
+      action: 'rename', event: editEvent.value, name: rename.value.trim(), password: editPassword.value,
+    });
+    await show();
+    notify('已更新場次名稱');
+  }, label('場次', editEvent), label('名稱', rename), label('招生操作密碼', editPassword),
+  element('div', { className: 'row' }, submit('重新命名'), archive));
   return [panel(element('h2', {}, '切換場次'), activate),
     panel(element('h2', {}, '新增場次'), element('p', { className: 'muted' },
-      '新增後，請切換到該場次，再匯入該場的應試名單。'), create)];
+      '新增後，請切換到該場次，再匯入該場的應試名單。'), create),
+    panel(element('h2', {}, '重新命名與封存'), edit)];
 }
 
 function currentScoreExclusions() {
-  return scoreExclusions?.event === config.event.id ? scoreExclusions
-    : { event: config.event.id, judges: new Set(), lowest: false, highest: false };
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('choir-score-exclusions:' + config.event.id));
+    if (saved && Array.isArray(saved.judges)) {
+      return { judges: new Set(saved.judges), lowest: saved.lowest === true, highest: saved.highest === true };
+    }
+  } catch {}
+  return { judges: new Set(), lowest: false, highest: false };
 }
 
 function scoresForResults(person, excludedJudges, dropLowest, dropHighest) {
@@ -1470,7 +1702,6 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const registeredCount = auditionJudges.length;
   const isComplete = person => registeredCount > 0 && person.reviews.length === registeredCount;
-  if (!resultsUnlocked) scoreExclusions = null;
   const exclusions = currentScoreExclusions();
   const completed = applicants.filter(isComplete).length;
   const order = element('select', {},
@@ -1493,7 +1724,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   const chartTitle = element('h3', {});
   const chartScale = element('small', { className: 'right' });
   const rating = (person, key) => key === 'total' ? person.total : person.means?.[Number(key)] ?? null;
-  const headers = ['名次', '稱呼', '報名編號', ...config.items, '綜合分數', 'Golden', ...voiceOptions, '已評考官', '計分份數'];
+  const headers = ['名次', '稱呼', '報名編號', ...config.items, '綜合分數', 'Golden', ...config.voices, '已評考官', '計分份數'];
   const table = selectableTable('scores', headers, [], 'score-table', '沒有符合條件的評分資料。');
   let exportRows = [];
   function renderTable() {
@@ -1530,7 +1761,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       exportRows.push([place, person.name, number(person.id),
         ...config.items.map((_, i) => person.means?.[i]?.toFixed(2) ?? '—'),
         person.total?.toFixed(2) ?? '—', person.goldenCount,
-        ...voiceOptions.map(voice => voiceVotes.get(voiceKey(voice)) ?? 0),
+        ...config.voices.map(voice => voiceVotes.get(voiceKey(voice)) ?? 0),
         person.reviews.length + ' / ' + registeredCount, person.countedReviews]);
     }
     const linkedRows = exportRows.map(([rank, name, id, ...scores]) =>
@@ -1545,12 +1776,12 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   }
   order.onchange = filter.onchange = renderTable;
   exclusionControls.onchange = () => {
-    scoreExclusions = {
-      event: config.event.id,
-      judges: new Set(excludedInputs.filter(({ input }) => input.checked).map(({ judge }) => judge.id)),
+    const exclusions = {
+      judges: excludedInputs.filter(({ input }) => input.checked).map(({ judge }) => judge.id),
       lowest: dropLowest.checked,
       highest: dropHighest.checked,
     };
+    try { sessionStorage.setItem('choir-score-exclusions:' + config.event.id, JSON.stringify(exclusions)); } catch {}
     renderTable();
   };
   renderTable();
@@ -1558,17 +1789,65 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
   const eventId = config.event.id;
   const importPassword = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const preview = element('div', { className: 'stack', hidden: true });
+  const applyImport = submit('套用匯入');
+  const previewButton = submit('預覽名單');
+  let pendingImport;
+  function clearPreview() {
+    pendingImport = null;
+    preview.replaceChildren();
+    preview.hidden = true;
+    applyImport.hidden = true;
+    previewButton.hidden = false;
+  }
+  file.onchange = clearPreview;
+  importPassword.oninput = clearPreview;
+  clearPreview();
   const importer = element('details', {},
     element('summary', {}, '匯入 Google 表單回覆'),
-    element('p', { className: 'muted' }, '上傳回覆試算表匯出的 UTF-8 CSV，2027 報名表會依時間戳記與電子郵件建立或找回報名資料；也可匯入已有受試編號的名單。'),
+    element('p', { className: 'muted' }, '上傳 UTF-8 CSV，確認預覽後再套用。2027 報名表會依時間戳記與電子郵件配對，也可使用已有的受試編號。'),
     formWith(async () => {
-      if (file.files[0].size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
-      const { count } = await api('import', adminKey, {
-        csv: await file.files[0].text(), password: importPassword.value,
-      }, eventId);
-      await show();
-      notify('已匯入 ' + count + ' 位應試者');
-    }, label('CSV 檔案', file), label('招生操作密碼', importPassword), submit('匯入名單')));
+      if (pendingImport) {
+        const payload = pendingImport;
+        applyImport.disabled = true;
+        try {
+          const { count } = await api('import', adminKey, { ...payload, password: importPassword.value }, eventId);
+          await show();
+          notify('已匯入 ' + count + ' 位應試者');
+        } catch (error) {
+          clearPreview();
+          throw error;
+        } finally {
+          applyImport.disabled = false;
+        }
+        return;
+      }
+      const selected = file.files[0];
+      const password = importPassword.value;
+      if (selected.size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
+      const csv = await selected.text();
+      const { entries, fingerprint, incompleteLogins = [], duplicateLogins = [] } = await api('import', adminKey, { csv, password, preview: true }, eventId);
+      if (file.files[0] !== selected || importPassword.value !== password) return;
+      pendingImport = { csv, fingerprint };
+      const actions = { new: '新增', updated: '更新', unchanged: '無變更' };
+      const summary = Object.entries(actions).map(([key, title]) =>
+        title + ' ' + entries.filter(entry => entry.action === key).length + ' 筆').join('、');
+      const loginWarning = incompleteLogins.length ? element('p', { className: 'muted', role: 'status' },
+        '提醒：有 ' + incompleteLogins.length + ' 筆缺少有效的電子郵件或手機號碼（編號 ' +
+        incompleteLogins.slice(0, 10).map(number).join('、') + (incompleteLogins.length > 10 ? ' 等' : '') +
+        '），面試者將無法自行登入，需由工作人員協助報到。') : null;
+      const duplicateWarning = duplicateLogins.length ? element('div', { className: 'muted' },
+        element('p', { role: 'status' }, '以下各組受試者使用相同的信箱和手機，將無法自行登入。'),
+        element('ul', {}, duplicateLogins.map(group =>
+          element('li', {}, '受試編號 ' + group.map(number).join('、'))))) : null;
+      preview.replaceChildren(...[element('p', { role: 'status' }, summary), loginWarning, duplicateWarning,
+        dataTable(['受試編號', '姓名', '處理方式'], entries.map(entry =>
+          [number(entry.id), entry.name, actions[entry.action]]))].filter(Boolean));
+      preview.hidden = false;
+      applyImport.hidden = false;
+      previewButton.hidden = true;
+    }, label('CSV 檔案', file), label('招生操作密碼', importPassword), preview, previewButton, applyImport));
+
 
   const interviewJudges = judges.filter(judge => judge.stage === 'interview');
   const { detail, downloadAll } = resultsUnlocked ? judgeReviewDetails(auditionJudges, applicants) : {};
@@ -1595,21 +1874,31 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
       element('section', { className: 'total-chart', ariaLabel: '分數比較' },
         element('div', { className: 'row' }, chartTitle, chartScale), chart)));
   const reviewLog = resultsUnlocked ? reviewLogPanel(eventId) : null;
+  const interviewLog = resultsUnlocked ? reviewLogPanel(eventId, true) : null;
+  const interviewPanel = resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes) : null;
+  const queueControl = queueControls(queues);
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions, admissionSecondVoices), detail]
       : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
-    ['interview', '面談紀錄', resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes)
-      : resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入招生操作密碼即可查閱及下載面談紀錄。')],
+    ['interview', '面談紀錄', ...(interviewLog ? [interviewPanel.section, interviewLog.section]
+      : [resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入招生操作密碼即可查閱及下載面談紀錄。')])],
     ['review-log', '評分紀錄', reviewLog ? reviewLog.section :
       resultsUnlockPanel('評分紀錄', '本場測試結束後，輸入招生操作密碼即可查閱歷次送出的評分。')],
-    ['queue', '現場叫號', queueControls(queues), timerSection],
-    ['roster', '應試名單', applicantRosterPanel(applicants),
+    ['queue', '現場叫號', queueControl.section, timerSection],
+    ['roster', '應試名單', applicantRosterPanel(applicants, () => {
+      renderTable();
+      interviewPanel?.refresh();
+    }),
       panel(importer), questionnaireSettings(questionnaireFields)],
     ['judges', '考官管理',
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       panel(devices)],
     ['events', '場次管理', ...eventManagement(events)],
-  ], section => { if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open); });
+  ], section => {
+    if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open);
+    if (section === 'interview' && interviewLog) queueMicrotask(interviewLog.open);
+    if (section === 'queue') queueMicrotask(queueControl.refresh);
+  });
   app.replaceChildren(
     element('div', { className: 'page-heading' },
       config.demo ? element('span', { className: 'demo-pill', textContent: '展示模式 · 虛構資料' }) : null,
@@ -1637,11 +1926,18 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
 if (workspace === 'admin') window.addEventListener('hashchange', () => { if (access) show(); });
 
 sessionStorage.removeItem('choir-staff-password');
-const savedStaffPassword = sessionStorage.getItem(passwordStorageKey);
+const savedJudgePassword = judgeStage ? sessionStorage.getItem(passwordStorageKey) : null;
+const savedAdminSession = workspace === 'admin' ? sessionStorage.getItem(adminSessionKey) : null;
+if (workspace === 'admin') sessionStorage.removeItem(passwordStorageKey);
 if (workspace === 'judge' && judgeStage) {
   const title = judgeStages[judgeStage] + '考官';
   document.title = title + ' · G 大調合唱團';
   document.querySelector('.staff-area-label').textContent = title + '專區';
 }
-if (savedStaffPassword && (workspace !== 'judge' || judgeStage)) enterStaff(savedStaffPassword).catch(clearStaffSession);
+if (savedAdminSession) {
+  adminKey = savedAdminSession;
+  access = true;
+  staffNav.hidden = false;
+  show();
+} else if (savedJudgePassword) enterStaff(savedJudgePassword).catch(clearStaffSession);
 else showStaffLogin();

@@ -1,0 +1,312 @@
+import io
+import json
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from contextlib import ExitStack, closing, contextmanager
+from email.message import Message
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import server
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / 'test.sqlite3'
+        self.event = {'id': 'default', 'name': '測試場次'}
+        with closing(server.connect(self.path)) as db:
+            server.initialize(db)
+            db.execute('CREATE TABLE settings(score_max INTEGER NOT NULL, judges INTEGER NOT NULL)')
+            db.execute('INSERT INTO settings VALUES (10, 3)')
+            server.initialize_event_catalog(db)
+            db.commit()
+        self.settings = SimpleNamespace(
+            events=self, render=True, applicant_limit=server.LoginAttemptLimit(),
+            results_limit=server.LoginAttemptLimit(), admin_key='admin-test',
+            results_password='operations-test', applicant_fields=None,
+            results_lock=threading.Lock(), admin_session_lock=threading.Lock(),
+            admin_sessions={}, staff_limit=server.LoginAttemptLimit(), judge_password='judge-test',
+        )
+        status, result, _ = self.request('POST', '/api/staff-access', {'password': 'admin-test'})
+        self.assertEqual(status, 200)
+        self.admin_token = result['token']
+
+    @contextmanager
+    def active(self):
+        with closing(server.connect(self.path)) as db:
+            yield db, self.event
+
+    def request(self, method, path, body=None, token=None, etag=None):
+        request = server.Handler.__new__(server.Handler)
+        request.command = method
+        request.path = path
+        request.server = self.settings
+        request.client_address = ('127.0.0.1', 0)
+        request.headers = Message()
+        request.headers['X-Choir-Event'] = self.event['id']
+        if token:
+            request.headers['Authorization'] = 'Bearer ' + token
+        if etag:
+            request.headers['If-None-Match'] = etag
+        if body is not None:
+            payload = json.dumps(body).encode()
+            request.headers['Content-Type'] = 'application/json'
+            request.headers['Content-Length'] = str(len(payload))
+            request.rfile = io.BytesIO(payload)
+        request.wfile = io.BytesIO()
+        headers = {}
+        request.send_response = lambda status: headers.update(status=status)
+        request.send_header = lambda key, value: headers.update({key: value})
+        request.end_headers = lambda: None
+        request.handle_request()
+        content = request.wfile.getvalue()
+        if headers.get('Content-Type', '').startswith('application/json'):
+            content = json.loads(content)
+        return headers['status'], content, headers
+
+    def import_roster(self, csv, **options):
+        return self.request('POST', '/api/import',
+                            {'csv': csv, 'password': 'operations-test', **options}, self.admin_token)
+
+    def test_import_previews_read_only_and_rejects_stale_confirmation(self):
+        csv = '受試編號,姓名\n1,甲\n'
+        status, plan, _ = self.import_roster(csv, preview=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(plan['entries'], [{'id': 1, 'name': '甲', 'action': 'new'}])
+        with self.active() as (db, _):
+            self.assertEqual(db.execute('SELECT COUNT(*) AS count FROM applicants').fetchone()['count'], 0)
+        self.assertEqual(self.import_roster(csv)[0], 400)
+        self.assertEqual(self.import_roster(csv, fingerprint=plan['fingerprint'])[0], 200)
+        self.assertEqual(self.import_roster(csv, fingerprint=plan['fingerprint'])[0], 409)
+        self.assertEqual(self.import_roster(csv, preview=True)[1]['entries'][0]['action'], 'unchanged')
+
+    def test_preview_rejects_unsafe_name_change(self):
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,甲\n')
+            server.Handler.__new__(server.Handler).check_in(db, 1)
+        status, result, _ = self.import_roster('受試編號,姓名\n1,乙\n', preview=True)
+        self.assertEqual(status, 400)
+        self.assertIn('編號 1', result['error'])
+
+    def test_login_requires_both_values_on_one_row_and_rechecks_session(self):
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n'
+                                '1,甲,0912345678,a@example.com\n'
+                                '2,乙,0987654321,b@example.com\n')
+        for payload in ({'email': 'a@example.com'}, {'phone': '0912345678'},
+                        {'email': 'a@example.com', 'phone': '0987654321'}):
+            self.assertEqual(self.request('POST', '/api/applicant', payload)[0], 401)
+        status, result, _ = self.request('POST', '/api/applicant',
+                                         {'email': ' A@EXAMPLE.COM ', 'phone': '+886 912-345-678'})
+        self.assertEqual(status, 200)
+        self.assertEqual(result['id'], 1)
+        self.assertEqual(self.request('GET', '/api/applicant-session', token=result['token'])[0], 200)
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0912345679,a@example.com\n')
+        self.assertEqual(self.request('GET', '/api/applicant-session', token=result['token'])[0], 401)
+
+    def test_render_limit_does_not_block_another_email_behind_same_proxy(self):
+        for _ in range(server.LOGIN_ATTEMPTS_PER_IP):
+            status, _, _ = self.request('POST', '/api/applicant', {'email': 'a@example.com'})
+            self.assertEqual(status, 401)
+        self.assertEqual(self.request('POST', '/api/applicant', {'email': 'a@example.com'})[0], 429)
+        self.assertEqual(self.request('POST', '/api/applicant', {'email': 'b@example.com'})[0], 401)
+
+    def test_admin_password_is_not_an_api_token_and_logout_revokes_session(self):
+        csv = '受試編號,姓名\n1,甲\n'
+        self.assertEqual(self.request('POST', '/api/import', {'csv': csv}, 'admin-test')[0], 401)
+        self.assertEqual(self.import_roster(csv, preview=True)[0], 200)
+        self.assertEqual(self.request('POST', '/api/staff-logout', {}, self.admin_token)[0], 200)
+        self.assertEqual(self.import_roster(csv, preview=True)[0], 401)
+
+    def test_results_lock_persists_in_database(self):
+        result = self.request('POST', '/api/results-unlock',
+                              {'finished': True, 'password': 'operations-test'}, self.admin_token)
+        self.assertEqual(result[0], 200)
+        with self.active() as (db, _):
+            self.assertTrue(server.Handler.__new__(server.Handler).results_unlocked(db))
+        self.assertEqual(self.request('POST', '/api/results-lock', {}, self.admin_token)[0], 200)
+        with self.active() as (db, _):
+            self.assertFalse(server.Handler.__new__(server.Handler).results_unlocked(db))
+
+    def test_event_archive_and_restore_keep_roster_isolated(self):
+        events = server.EventDatabases(lambda: server.connect(self.path), self.path, 10, 3)
+        event = events.manage('POST', {'action': 'create', 'name': '第二場'})['event']
+        with self.assertRaises(server.RequestError) as failure:
+            events.manage('POST', {'action': 'archive', 'event': 'default'})
+        self.assertEqual(failure.exception.status, 409)
+        events.manage('POST', {'action': 'rename', 'event': event['id'], 'name': '改名'})
+        events.manage('POST', {'action': 'activate', 'event': event['id'], 'previous': 'default'})
+        with events.active() as (db, active):
+            self.assertEqual(active['name'], '改名')
+            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+            server.store_roster(db, '受試編號,姓名\n1,乙\n')
+        events.manage('POST', {'action': 'activate', 'event': 'default', 'previous': event['id']})
+        events.manage('POST', {'action': 'archive', 'event': event['id']})
+        with self.assertRaises(server.RequestError):
+            events.manage('POST', {'action': 'activate', 'event': event['id'], 'previous': 'default'})
+        with events.active() as (db, _):
+            self.assertIsNone(db.execute('SELECT id FROM applicants').fetchone())
+        events.manage('POST', {'action': 'restore', 'event': event['id']})
+        events.manage('POST', {'action': 'activate', 'event': event['id'], 'previous': 'default'})
+        with events.active() as (db, _):
+            self.assertEqual(db.execute('SELECT name FROM applicants').fetchone()['name'], '乙')
+
+    def test_interview_history_is_locked_and_keeps_both_notes(self):
+        judge = server.JUDGE_OFFSETS['interview'] + 1
+        token = 'staff:interview-test'
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,甲\n')
+            with db:
+                db.execute('INSERT INTO judges VALUES (?, ?, ?)', (judge, '面談考官', token))
+        for note in ('原紀錄', '更新紀錄'):
+            response = self.request('POST', '/api/interview-note', {'applicant': 1, 'note': note}, token)
+            self.assertEqual(response[0], 200)
+        self.assertEqual(self.request('GET', '/api/interview-log', token=self.admin_token)[0], 403)
+        self.request('POST', '/api/results-unlock', {'finished': True, 'password': 'operations-test'}, self.admin_token)
+        status, result, _ = self.request('GET', '/api/interview-log', token=self.admin_token)
+        self.assertEqual(status, 200)
+        self.assertEqual([(row['judge'], row['note']) for row in result['entries']],
+                         [(1, '更新紀錄'), (1, '原紀錄')])
+
+    def test_check_in_and_undo_queue_progress(self):
+        handler = server.Handler.__new__(server.Handler)
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,甲\n2,乙\n')
+            self.assertEqual(handler.check_in(db, 2)['queueNumber'], 1)
+            self.assertEqual(handler.check_in(db, 1)['queueNumber'], 2)
+            self.assertEqual(handler.check_in(db, 2)['queueNumber'], 1)
+            for action in ('advance', 'skip', 'undo'):
+                revision = server.stage_queue_states(db)['interview'][1]['revision']
+                handler.update_queue(db, {'stage': 'interview', 'action': action, 'revision': revision})
+            self.assertEqual(server.queue_status(db, public=True)['interview']['current'], 1)
+
+    def test_static_conditional_response_and_api_no_store(self):
+        status, _, headers = self.request('GET', '/style.css')
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Cache-Control'], 'no-cache')
+        status, content, _ = self.request('GET', '/style.css', etag=headers['ETag'])
+        self.assertEqual((status, content), (304, b''))
+        _, _, headers = self.request('GET', '/api/applicant-session')
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+
+    def test_valid_logins_do_not_exhaust_shared_proxy_rate_limits(self):
+        self.request('POST', '/api/judge-slots', {'stage': 'audition', 'count': 20}, self.admin_token)
+        for slot in range(1, 20):
+            self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'judge-test'})[0], 200)
+            status, _, _ = self.request('POST', '/api/join',
+                                        {'stage': 'audition', 'id': slot, 'name': f'考官{slot}', 'password': 'judge-test'})
+            self.assertEqual(status, 200)
+        for _ in range(server.LOGIN_ATTEMPTS_PER_IP):
+            self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'wrong'})[0], 401)
+        self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'judge-test'})[0], 429)
+
+    def test_phone_normalization_accepts_stripped_zero_and_preview_flags_missing_contact(self):
+        csv = ('受試編號,姓名,手機,信箱\n'
+               '1,甲,912345678,a@example.com\n'
+               '2,乙,886-987-654-321,b@example.com\n'
+               '3,丙,,c@example.com\n')
+        status, plan, _ = self.import_roster(csv, preview=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(plan['incompleteLogins'], [3])
+        self.assertEqual(self.import_roster(csv, fingerprint=plan['fingerprint'])[0], 200)
+        self.assertEqual(self.request('POST', '/api/applicant',
+                                      {'email': 'a@example.com', 'phone': '0912345678'})[0], 200)
+        self.assertEqual(self.request('POST', '/api/applicant',
+                                      {'email': 'b@example.com', 'phone': '0987654321'})[0], 200)
+
+    def test_import_preview_reports_duplicate_login_with_existing_applicant(self):
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0912345678,a@example.com\n')
+        csv = ('受試編號,姓名,手機,信箱\n'
+               '2,乙,912345678,A@example.com\n'
+               '3,丙,+886 912345678,a@example.com\n')
+        status, plan, _ = self.import_roster(csv, preview=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(plan['incompleteLogins'], [])
+        self.assertEqual(plan['duplicateLogins'], [[1, 2, 3]])
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0987654321,a@example.com\n')
+        self.assertEqual(self.import_roster(csv, fingerprint=plan['fingerprint'])[0], 409)
+        self.assertEqual(self.import_roster(csv, preview=True)[1]['duplicateLogins'], [[2, 3]])
+
+    def test_rate_limit_counts_in_flight_verifications_and_releases_successes(self):
+        limit = server.LoginAttemptLimit()
+        with ExitStack() as attempts:
+            for _ in range(server.LOGIN_ATTEMPTS_PER_IP):
+                attempts.enter_context(limit.verify('same-account'))
+            with self.assertRaises(server.RequestError) as failure:
+                with limit.verify('same-account'):
+                    self.fail('In-flight verifications must reserve quota')
+            self.assertEqual(failure.exception.status, 429)
+            with limit.verify('another-account'):
+                pass
+
+        with limit.verify('same-account'):
+            pass
+        for _ in range(server.LOGIN_ATTEMPTS_PER_IP):
+            with self.assertRaises(server.RequestError) as failure:
+                with limit.verify('same-account'):
+                    raise server.RequestError('Invalid credentials', 401)
+            self.assertEqual(failure.exception.status, 401)
+        with self.assertRaises(server.RequestError) as failure:
+            with limit.verify('same-account'):
+                self.fail('Failed verifications must retain quota')
+        self.assertEqual(failure.exception.status, 429)
+
+    def test_postgres_connection_rolls_back_read_transaction_and_sanitizes_pool_errors(self):
+        class FakeError(Exception):
+            pass
+
+        class FakeIntegrityError(FakeError):
+            pass
+
+        status_enum = SimpleNamespace(IDLE=0, INTRANS=2, INERROR=3)
+        executed = []
+
+        class FakeRawConnection:
+            closed = False
+            info = SimpleNamespace(transaction_status=status_enum.IDLE)
+
+            def execute(self, query, params=None):
+                executed.append(query)
+                if query.startswith('BEGIN'):
+                    self.info.transaction_status = status_enum.INTRANS
+                elif query in ('COMMIT', 'ROLLBACK'):
+                    self.info.transaction_status = status_enum.IDLE
+
+        raw = FakeRawConnection()
+        returned = []
+        fake_pool = SimpleNamespace(getconn=lambda: raw,
+                                    putconn=lambda conn: returned.append(conn.info.transaction_status))
+
+        def failing_pool(url, **_kwargs):
+            raise FakeError(f'invalid URI: {url}')
+
+        fake_psycopg = SimpleNamespace(Error=FakeError, IntegrityError=FakeIntegrityError,
+                                       pq=SimpleNamespace(TransactionStatus=status_enum))
+        fake_rows = SimpleNamespace(dict_row=object())
+        fake_pool_module = SimpleNamespace(ConnectionPool=failing_pool)
+
+        with patch.dict(sys.modules, {'psycopg': fake_psycopg, 'psycopg.rows': fake_rows,
+                                      'psycopg_pool': fake_pool_module}):
+            with closing(server.PostgresConnection(fake_pool)) as db:
+                db.execute('BEGIN')
+            self.assertEqual(returned, [status_enum.IDLE])
+            self.assertEqual(executed[-1], 'ROLLBACK')
+
+            with self.assertRaises(sqlite3.OperationalError) as failure:
+                server.create_postgres_pool('postgresql://user:super-secret@localhost/db')
+            message = server.postgres_startup_error(failure.exception)
+            self.assertEqual(message, 'DATABASE_URL 格式無法解析')
+            self.assertNotIn('super-secret', message)
+
+
+if __name__ == '__main__':
+    unittest.main()

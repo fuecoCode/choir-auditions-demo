@@ -1,4 +1,3 @@
-const storageKey = 'choir-applicant-inputs';
 const sessionKey = 'choir-applicant-session';
 const status = document.querySelector('#applicant-status');
 const form = document.querySelector('#applicant-form');
@@ -64,54 +63,31 @@ function setupSupplement(applicant, token, login) {
 }
 
 function initLogin() {
-  const contactInput = document.querySelector('#applicant-contact');
+  const email = document.querySelector('#applicant-email');
+  const phone = document.querySelector('#applicant-phone');
   const submit = form.querySelector('button[type="submit"]');
-  const clear = document.querySelector('#applicant-clear');
   const destination = document.querySelector('#applicant-questionnaire-link').href;
+  try { localStorage.removeItem('choir-applicant-inputs'); } catch {}
 
   if (currentToken()) {
     location.replace(destination);
     return;
   }
 
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    const remembered = saved?.contact ?? saved?.phone;
-    if (typeof remembered === 'string') contactInput.value = remembered;
-  } catch {}
-
-  function rememberInputs() {
-    try {
-      const contact = contactInput.value;
-      if (contact) localStorage.setItem(storageKey, JSON.stringify({ contact }));
-      else localStorage.removeItem(storageKey);
-    } catch {}
-  }
-
-  form.addEventListener('input', rememberInputs);
-  clear.onclick = () => {
-    form.reset();
-    rememberInputs();
-    status.classList.remove('is-error');
-    status.textContent = '';
-    contactInput.focus();
-  };
-
   form.onsubmit = async event => {
     event.preventDefault();
-    rememberInputs();
     status.classList.remove('is-error');
     status.textContent = '登入中…';
-    submit.disabled = clear.disabled = true;
+    submit.disabled = true;
     try {
       const response = await fetch('/api/applicant', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contact: contactInput.value }), cache: 'no-store',
+        body: JSON.stringify({ email: email.value, phone: phone.value }), cache: 'no-store',
       });
       if (response.status === 401) {
         const result = await response.json().catch(() => null);
         status.classList.add('is-error');
-        status.textContent = result?.error ?? '找不到符合的報名資料，請輸入報名時填寫的手機號碼或電子郵件。';
+        status.textContent = result?.error ?? '找不到符合的報名資料，請輸入報名時填寫的電子郵件和手機號碼。';
         return;
       }
       if (response.status === 429) {
@@ -127,7 +103,7 @@ function initLogin() {
       status.classList.add('is-error');
       status.textContent = '暫時無法登入，請確認瀏覽器允許此網站儲存資料後再試。';
     } finally {
-      submit.disabled = clear.disabled = false;
+      submit.disabled = false;
     }
   };
 }

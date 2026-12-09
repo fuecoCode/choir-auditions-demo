@@ -3,17 +3,37 @@ const numberEditor = document.querySelector('#number-editor');
 const numberDisplay = document.querySelector('#my-number');
 const statusDisplay = document.querySelector('#queue-status');
 const applicantQueue = /\/applicant\/queue\/?$/.test(location.pathname);
+const projection = !applicantQueue && new URLSearchParams(location.search).get('view') === 'display';
+document.querySelector('#queue-display-link').hidden = applicantQueue || projection;
+if (projection) {
+  document.body.classList.add('queue-projection');
+  document.querySelector('#ticket-panel').hidden = true;
+  document.querySelector('.site-nav').hidden = true;
+}
 const stages = ['interview', 'audition'];
 let snapshot = null;
+let updatedAt = null;
+let updateFailed = false;
 let polling = false;
 let own = null;
 let cancelled = false;
 let applicantEvent = null;
 let publicEvent = null;
+let vibrationEnabled = false;
+const attention = new Map();
+const vibration = document.querySelector('#queue-vibration');
+if (applicantQueue && typeof navigator.vibrate === 'function') {
+  vibration.hidden = false;
+  vibration.onclick = () => {
+    vibrationEnabled = !vibrationEnabled;
+    vibration.setAttribute('aria-pressed', String(vibrationEnabled));
+    if (vibrationEnabled) navigator.vibrate(100);
+  };
+}
 if (applicantQueue) {
   numberEditor.hidden = true;
   document.querySelector('#queue-current-link').href = location.pathname;
-} else {
+} else if (!projection) {
   own = parseNumber(new URLSearchParams(location.search).get('number'));
   try {
     publicEvent = localStorage.getItem('choir-queue-display-event');
@@ -31,6 +51,17 @@ function format(value, empty = '—') {
 
 function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
+}
+
+function renderFreshness() {
+  if (!updatedAt) {
+    setText(statusDisplay, updateFailed ? '暫時無法取得叫號資訊，正在重試。' : '正在取得叫號資訊…');
+  } else if (updateFailed || Date.now() - updatedAt.getTime() >= 15000) {
+    setText(statusDisplay, '叫號資訊可能已過期 · 最後更新 ' + updatedAt.toLocaleTimeString('zh-TW'));
+  } else {
+    setText(statusDisplay, '最後更新 ' + updatedAt.toLocaleTimeString('zh-TW'));
+  }
+  statusDisplay.classList.toggle('is-error', updateFailed || Boolean(updatedAt && Date.now() - updatedAt >= 15000));
 }
 
 function renderWaiting(stage, queue, waiting) {
@@ -68,6 +99,11 @@ function render() {
     const position = waiting.indexOf(own) + 1;
     const next = !cancelled && !called && position === 1;
     current.closest('.queue-card').classList.toggle('is-next', next);
+    const attentionState = called ? 'called' : next ? 'next' : '';
+    if (queue && attentionState && attention.get(stage) !== attentionState && vibrationEnabled) {
+      navigator.vibrate(called ? [180, 100, 180] : 180);
+    }
+    if (queue) attention.set(stage, attentionState);
     const note = document.getElementById(stage + '-note');
     const text = cancelled || own == null || !queue ? '' :
       called ? '輪到您了，請前往' + (stage === 'interview' ? '面試' : '試唱') + '區。' :
@@ -124,8 +160,7 @@ async function useApplicantSession(signal) {
     applicantEvent = event?.id ?? null;
     return true;
   } catch {
-    setText(statusDisplay, '暫時無法確認登入狀態，請重新整理再試。');
-    return false;
+    throw new Error('無法確認登入狀態');
   }
 }
 
@@ -141,12 +176,13 @@ async function refresh() {
     const latest = await response.json();
     if (applicantQueue && (latest.event?.id ?? null) !== applicantEvent) {
       snapshot = null;
+      updatedAt = null;
       own = null;
       render();
       setText(statusDisplay, '場次已切換，正在確認登入狀態。');
       return;
     }
-    if (!applicantQueue && latest.event) {
+    if (!applicantQueue && !projection && latest.event) {
       if (publicEvent && publicEvent !== latest.event.id) {
         own = null;
         numberInput.value = '';
@@ -161,9 +197,12 @@ async function refresh() {
     }
     snapshot = latest;
     render();
-    setText(statusDisplay, '叫號資訊每 5 秒更新。');
+    updatedAt = new Date();
+    updateFailed = false;
+    renderFreshness();
   } catch {
-    setText(statusDisplay, snapshot ? '暫時無法更新，畫面保留上次取得的號碼。' : '暫時無法取得叫號資訊，正在重試。');
+    updateFailed = true;
+    renderFreshness();
   } finally {
     clearTimeout(timeout);
     polling = false;
@@ -174,6 +213,7 @@ function startQueue() {
   render();
   refresh();
   setInterval(refresh, 5000);
+  setInterval(renderFreshness, 1000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh();
   });
