@@ -1273,6 +1273,7 @@ function shareLinkPanel(path, title, filename) {
         if (dark) context.fillRect(x * scale, y * scale, scale, scale);
       }));
       code.src = canvas.toDataURL('image/png');
+      await code.decode();
       code.hidden = false;
       save.disabled = false;
       loaded = true;
