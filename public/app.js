@@ -1240,9 +1240,9 @@ function shareLinkPanel(path, title, filename) {
       notify('請複製已選取的連結。');
     }
   });
-  const code = element('canvas', { role: 'img', ariaLabel: title + ' QR Code', className: 'share-qr', hidden: true });
+  const code = element('img', { alt: title + ' QR Code', className: 'share-qr', hidden: true });
   const save = button('下載 QR Code', () => {
-    element('a', { href: code.toDataURL('image/png'), download: filename }).click();
+    element('a', { href: code.src, download: filename }).click();
   });
   save.disabled = true;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
@@ -1263,14 +1263,16 @@ function shareLinkPanel(path, title, filename) {
       const { url: encodedUrl, modules } = await api('share-links', adminKey, { path });
       if (encodedUrl !== url || !modules?.length) throw new Error('無法取得這個網址的 QR Code。');
       const scale = 8;
-      code.width = code.height = modules.length * scale;
-      const context = code.getContext('2d');
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = modules.length * scale;
+      const context = canvas.getContext('2d');
       context.fillStyle = '#fff';
-      context.fillRect(0, 0, code.width, code.height);
+      context.fillRect(0, 0, canvas.width, canvas.height);
       context.fillStyle = '#000';
       modules.forEach((row, y) => row.forEach((dark, x) => {
         if (dark) context.fillRect(x * scale, y * scale, scale, scale);
       }));
+      code.src = canvas.toDataURL('image/png');
       code.hidden = false;
       save.disabled = false;
       loaded = true;
