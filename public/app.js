@@ -169,10 +169,8 @@ function showStaffQuestionnaire(person) {
 }
 
 function staffQuestionnaireResults(person) {
-  const { judges, interviewNotes, reviews, goldenCount } = person.results;
+  const { judges, reviews, goldenCount } = person.results;
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
-  const interviewNames = new Map(judges.filter(judge => judge.stage === 'interview')
-    .map(judge => [judge.id, judge.name]));
   const exclusions = currentScoreExclusions();
   const scores = scoresForResults({ reviews }, exclusions.judges, exclusions.lowest, exclusions.highest);
   const formatScore = score => score?.toFixed(2) ?? '—';
@@ -184,13 +182,8 @@ function staffQuestionnaireResults(person) {
     reviews.length ? dataTable([...config.items, '綜合分數'],
       [[...config.items.map((_, i) => formatScore(scores.means?.[i])), formatScore(scores.total)]])
       : element('p', {}, '尚未收到試唱評分。'));
-  const notes = panel(element('h2', {}, '面談紀錄'),
-    interviewNotes.length ? dataTable(['考官', '面談內容', '更新時間（UTC）'],
-      interviewNotes.map(({ judge, note, updated }) => [
-        number(judge) + ' 號 · ' + (interviewNames.get(judge) ?? ''), note, updated,
-      ]), ['面談內容']) : element('p', {}, '尚未收到面談紀錄。'));
   const { detail } = judgeReviewDetails(auditionJudges, [{ ...person, reviews }]);
-  return [notes, summary, detail];
+  return [summary, detail];
 }
 
 function clearStaffSession() {
@@ -670,6 +663,14 @@ function showRoster({ judge, applicants }) {
     element('p', { className: 'page-subtitle',
       textContent: [config.event?.name, judgeLabel(judge), done + ' ' + completed + '/' + applicants.length].filter(Boolean).join(' · ') }),
     progress);
+  if (interview) {
+    const headers = ['場次', '報名編號', '稱呼', '考官編號', '考官姓名', '面談內容', '更新時間（UTC）'];
+    const rows = applicants.filter(person => person.review).map(({ id, name, review }) =>
+      [config.event.name, number(id), name, number(judge.id), judge.name, review.note, review.updated]);
+    const exports = reportButtons('我的面談紀錄', headers, () => rows, '面談紀錄-' + judgeLabel(judge));
+    exports.forEach(control => { control.disabled = !completed; });
+    headerBar.append(element('div', { className: 'row' }, exports));
+  }
   app.replaceChildren(
     headerBar,
     judgeQueueStatus(updateSupplements),
@@ -788,7 +789,9 @@ function showReview(judge, person, goldenPerson) {
       dirty = false;
       notify('面談紀錄已儲存');
       await show();
-    }, label('面談內容', note), draft.controls, element('div', { className: 'row review-actions' }, submit(person.review ? '更新面談紀錄' : '儲存面談紀錄')));
+    }, label('面談內容（僅自己可見）', note),
+    element('small', { className: 'muted' }, '只有你能查看及下載面談紀錄。解鎖結果後也不會公開。'),
+    draft.controls, element('div', { className: 'row review-actions' }, submit(person.review ? '更新面談紀錄' : '儲存面談紀錄')));
     form.oninput = draft.save;
     showJudgeForm(judge, person, panel(element('h2', {}, '面談紀錄'), form));
     return;
@@ -915,7 +918,8 @@ function showReview(judge, person, goldenPerson) {
   fieldGroup('音域與聲部',
     element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
     element('div', { className: 'range' }, label(config.notes[2], firstVoice), label(config.notes[3], secondVoice))),
-  comments.length ? fieldGroup('評語', ...comments.map((field, i) => label(config.notes[i + 4], field))) : null,
+  comments.length ? fieldGroup('評語', ...comments.map((field, i) => label(config.notes[i + 4] +
+    (i === 0 ? '（解鎖後工作人員可見）' : '（僅自己可見，不列入共用報表）'), field))) : null,
   draft.controls, element('div', { className: 'row review-actions' }, save));
   form.oninput = () => { draft.save(); updateTotal(); };
   form.onchange = () => { draft.save(); updateTotal(); };
@@ -1052,7 +1056,11 @@ function download(filename, rows) {
     if (typeof value === 'string' && /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(text)) text = "'" + text;
     return '"' + text.replaceAll('"', '""') + '"';
   }).join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
+  downloadBlob(filename, new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
+}
+
+function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
   const link = element('a', { href: url, download: filename });
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1244,13 +1252,18 @@ function shareLinkPanel(path, title, filename) {
   const save = button('下載 QR Code', () => {
     element('a', { href: code.src, download: filename }).click();
   });
-  save.disabled = true;
+  const saveHtml = button('下載 QR Code（HTML）', () => {
+    const content = `<article style="text-align:center"><img style="width:320px;max-width:100%" alt="QR Code" src="${code.src}">
+      <p><a href="${url}">${escapeReport(url)}</a></p></article>`;
+    saveReport(title + '入口', reportPage(title + '入口', content));
+  });
+  save.disabled = saveHtml.disabled = true;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const section = panel(element('h2', {}, title + '連結'),
     local ? element('p', { className: 'muted' },
       '目前使用本機網址。要分享給其他裝置，請先用它們可連線的伺服器網址開啟招生管理。') : null,
     element('div', { className: 'stack share-link-content' }, label('分享網址', input), code,
-      element('div', { className: 'row' }, copy, save), notice, retry));
+      element('div', { className: 'row' }, copy, save, saveHtml), notice, retry));
   let loading = false;
   let loaded = false;
 
@@ -1275,7 +1288,7 @@ function shareLinkPanel(path, title, filename) {
       code.src = canvas.toDataURL('image/png');
       await code.decode();
       code.hidden = false;
-      save.disabled = false;
+      save.disabled = saveHtml.disabled = false;
       loaded = true;
       retry.hidden = true;
       notice.textContent = '';
@@ -1364,7 +1377,7 @@ function resultsUnlockPanel(title, description) {
   const password = element('input', { type: 'password', required: true, autocomplete: 'off', placeholder: '請輸入招生操作密碼' });
   const card = panel(element('h2', {}, title + '已鎖定'),
     element('p', { className: 'muted' }, description),
-    element('p', { className: 'muted' }, '解鎖後，本場所有工作人員都可查看評分總表、評分紀錄與面談紀錄。'),
+    element('p', { className: 'muted' }, '解鎖後，本場所有工作人員都可查看評分總表、錄取結果與評分紀錄。'),
     formWith(async () => {
       await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
       await show();
@@ -1393,14 +1406,14 @@ function drawScoreChart(container, scores, maxScore, judgeCount) {
 
 function judgeReviewDetails(judges, applicants) {
   const names = new Map(judges.map(judge => [judge.id, judge.name]));
-  const headers = ['報名編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes, '更新時間（UTC）'];
+  const headers = ['報名編號', '稱呼', '考官編號', '考官姓名', ...config.items, '合計', 'Golden', ...config.notes.slice(0, 5), '更新時間（UTC）'];
   const groups = new Map();
   for (const person of applicants) {
     for (const review of person.reviews) {
       if (!groups.has(review.judge)) groups.set(review.judge, []);
       groups.get(review.judge).push([
         number(person.id), person.name, number(review.judge), names.get(review.judge) ?? '', ...review.scores,
-        review.scores.reduce((sum, score) => sum + score, 0), review.golden ? '是' : '', ...review.notes, review.updated,
+        review.scores.reduce((sum, score) => sum + score, 0), review.golden ? '是' : '', ...review.notes.slice(0, 5), review.updated,
       ]);
     }
   }
@@ -1423,26 +1436,27 @@ function judgeReviewDetails(judges, applicants) {
       element('summary', {}, element('strong', {}, title), element('small', {}, ' · ' + rows.length + ' 筆評分')),
       element('div', { className: 'stack' }, records),
       element('div', { className: 'row metrics' },
-        button('下載 ' + number(id) + ' 號考官明細', () =>
-          download('考官' + number(id) + '評分明細.csv', [headers, ...rows]))));
+        reportButtons(number(id) + ' 號考官明細', headers, () => rows)));
   });
   const detail = panel(element('h2', {}, '考官評分明細'),
     sections.length ? element('div', { className: 'stack' }, sections) : element('p', {}, '尚未收到考官評分。'));
-  return { detail, downloadAll: () => download('考官評分明細.csv', [headers, ...ordered.flatMap(([, rows]) => rows)]) };
+  return { detail, downloadAll: reportButtons('全部考官明細', headers, () => ordered.flatMap(([, rows]) => rows)) };
 }
 
-function reviewLogPanel(eventId, interview = false) {
-  const title = interview ? '面談修改紀錄' : '評分紀錄';
-  const endpoint = interview ? 'interview-log' : 'review-log';
+function reviewLogPanel(eventId) {
+  const title = '評分紀錄';
+  const endpoint = 'review-log';
   const headers = ['送出時間（UTC）', '考官', '應試者',
-    ...(interview ? ['面談內容'] : [...config.items, '合計', ...config.notes])];
-  const table = selectableTable(endpoint, headers, ['總評', '備註', '面談內容'], 'review-log-table');
+    ...config.items, '合計', ...config.notes.slice(0, 5)];
+  const table = selectableTable(endpoint, headers, ['總評'], 'review-log-table');
   const status = element('p', { className: 'muted', role: 'status' });
   const refresh = button('更新' + title, () => load());
   const older = button('載入較早紀錄', () => load(nextBefore));
   older.hidden = true;
+  let rows = [];
+  const exports = reportButtons('已載入的評分紀錄', headers, () => rows);
   const section = panel(element('h2', {}, title),
-    element('div', { className: 'row metrics' }, refresh), table.controls, status, table.content,
+    element('div', { className: 'row metrics' }, refresh, ...exports), table.controls, status, table.content,
     element('div', { className: 'row metrics' }, older));
   let entries = [];
   let nextBefore;
@@ -1456,15 +1470,16 @@ function reviewLogPanel(eventId, interview = false) {
       if (!section.isConnected) return;
       entries = before ? entries.concat(result.entries) : result.entries;
       nextBefore = result.nextBefore;
-      const rows = entries.map(entry => [entry.submittedAt, number(entry.judge) + ' · ' + entry.judgeName,
+      rows = entries.map(entry => [entry.submittedAt, number(entry.judge) + ' · ' + entry.judgeName,
         number(entry.applicant) + ' · ' + entry.applicantName,
-        ...(interview ? [entry.note] : [...entry.scores, entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes])]);
+        ...entry.scores, entry.scores.reduce((sum, score) => sum + score, 0), ...entry.notes.slice(0, 5)]);
       table.setRows(rows);
       older.hidden = !nextBefore;
       status.textContent = rows.length ? '已顯示 ' + rows.length + ' 筆。' : '目前沒有紀錄。';
     } catch (error) {
       if (!section.isConnected) return;
       if ([401, 403, 409].includes(error.status)) {
+        rows = [];
         table.setRows([]);
         await show();
       } else {
@@ -1489,8 +1504,11 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
   function renderSaved() {
     const rows = applicants.filter(person => Object.hasOwn(admissions, person.id))
       .map(person => [number(person.id), person.name, admissions[person.id], admissionSecondVoices[person.id] ?? '—']);
-    savedList.replaceChildren(rows.length ? dataTable(['報名編號', '稱呼', '第一順位', '第二順位'], rows, [], 'admission-table')
-      : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'));
+    const headers = ['報名編號', '稱呼', '第一順位', '第二順位'];
+    savedList.replaceChildren(...(rows.length ? [
+      dataTable(headers, rows, [], 'admission-table'),
+      element('div', { className: 'row metrics' }, reportButtons('最終錄取名單', headers, () => rows)),
+    ] : [element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。')]));
   }
   renderSaved();
   const choices = applicants.map(person => {
@@ -1541,33 +1559,6 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
     [], 'admission-table admission-editor'),
     submit('儲存錄取名單')));
   return panel(title, savedList, editor);
-}
-
-function interviewNotesPanel(judges, applicants, notes) {
-  const people = new Map(applicants.map(person => [person.id, person.name]));
-  const names = new Map(judges.map(judge => [judge.id, judge.name]));
-  const headers = ['報名編號', '稱呼', '考官編號', '考官姓名', '面談內容', '更新時間（UTC）'];
-  const rows = notes.map(({ applicant, judge, note, updated }) =>
-    [number(applicant), people.get(applicant) ?? '', number(judge), names.get(judge) ?? '', note, updated]);
-  const selectedJudge = element('select', {}, option('', '全部考官'),
-    judges.map(judge => option(number(judge.id), number(judge.id) + ' · ' + judge.name)));
-  const progress = element('p', { className: 'muted', role: 'status' });
-  const table = selectableTable('interview', headers, ['面談內容'], 'applicant-name-table', '尚未收到面談紀錄。');
-  let filtered = rows;
-  function render() {
-    filtered = rows.filter(row => !selectedJudge.value || row[2] === selectedJudge.value);
-    const eligible = new Set(applicants.filter(person => !person.cancelled).map(person => number(person.id)));
-    const completed = new Set(filtered.map(row => row[0]).filter(id => eligible.has(id))).size;
-    progress.textContent = (selectedJudge.value ? '此考官已記錄 ' : '至少一位考官已記錄 ') + completed + ' / ' + eligible.size + ' 位';
-    table.setRows(filtered.map(([id, name, ...rest]) => [id, questionnaireLink(Number(id), name), ...rest]));
-  }
-  selectedJudge.onchange = render;
-  render();
-  return {
-    section: panel(element('h2', {}, '面談紀錄'), label('考官', selectedJudge), progress, table.controls, table.content,
-      rows.length ? button('下載目前面談紀錄', () => download('面談紀錄.csv', [headers, ...filtered])) : null),
-    refresh: render,
-  };
 }
 
 function applicantRosterPanel(applicants, onChange) {
@@ -1771,7 +1762,124 @@ function scoresForResults(person, excludedJudges, dropLowest, dropHighest) {
   return { ...person, means, total, countedReviews: reviews.length };
 }
 
-function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0, interviewNotes = [],
+const escapeReport = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+function resultsReport({ applicants, judges }, exclusions) {
+  const escape = escapeReport;
+  const audition = judges.filter(judge => judge.stage === 'audition');
+  const people = applicants.map(person => scoresForResults(person, exclusions.judges, exclusions.lowest, exclusions.highest))
+    .sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || a.id - b.id);
+  const complete = people.filter(p => audition.length && p.reviews.length === audition.length).length;
+  const rules = [
+    ...audition.filter(j => exclusions.judges.has(j.id)).map(j => '排除 ' + number(j.id) + ' 號考官'),
+    exclusions.highest && '剔除最高分', exclusions.lowest && '剔除最低分',
+  ].filter(Boolean);
+  const format = score => score?.toFixed(2) ?? '—';
+  const full = config.max * config.items.length;
+  let rank = 0;
+  const rows = people.map((p, index) => {
+    if (!index || p.total !== people[index - 1].total) rank = index + 1;
+    return `<tr><td>${p.total == null ? '—' : rank}</td>
+      <td><a href="#p${p.id}"><small>${number(p.id)}</small> ${escape(p.name)}</a>${p.cancelled ? '（已取消）' : ''}</td>
+      ${config.items.map((_, i) => '<td>' + format(p.means?.[i]) + '</td>').join('')}
+      <td class="score">${format(p.total)}<i style="width:${100 * p.total / full}%"></i></td>
+      <td>${p.goldenCount || '—'}</td><td>${p.reviews.length}/${audition.length}</td><td>${p.countedReviews}</td>
+      </tr>`;
+  }).join('');
+  const details = people.map(p => `<article id="p${p.id}">
+    <h3><small>${number(p.id)}</small> ${escape(p.name)} <strong>${format(p.total)} 分</strong></h3>
+    ${p.reviews.map(({ judge, notes, golden }) => {
+      const [low, high, first, second, comment] = notes;
+      const range = low || high ? (low || '—') + ' 至 ' + (high || '—') : '';
+      const voice = [first, second].filter(Boolean).join(' → ');
+      return `<section><b>${number(judge)} 號考官${golden ? ' ★ Golden' : ''}</b>
+        <small>${escape([range, voice].filter(Boolean).join(' · '))}</small>
+        <p>${escape(comment || '未填總評')}</p></section>`;
+    }).join('') || '<p>尚無評分</p>'}</article>`).join('');
+  return reportPage('試唱結果報表', `<p>依綜合分數排名，同分並列。各項滿分 ${config.max} 分，綜合滿分 ${full} 分。</p>
+<aside>${[['應試名單', people.length], ['已評齊', complete], ['試唱考官', audition.length], ['已有分數', people.filter(p => p.total != null).length]]
+    .map(([label, value]) => `<div>${label}<strong>${value}</strong></div>`).join('')}</aside>
+<h2><em>01</em>成績總覽</h2>
+<p class="note">計分設定：${rules.join('、') || '採計全部評分'}。評齊前的名次為暫列。點選姓名可跳至總評。</p>
+<div class="scroll"><table><thead><tr>${['名次','編號／稱呼',...config.items,'綜合','Golden','已評','計分份數']
+    .map(item => '<th>' + escape(item) + '</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+<h2><em>02</em>音域、聲部建議與總評</h2>
+<p class="note">依考官原始評分列出，聲部依建議順位排列。剔除設定只影響分數與排名。</p>
+${details}`);
+}
+
+function reportPage(name, content) {
+  const title = escapeReport(config.event.name + ' · ' + name);
+  const date = new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+  return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>${title}</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f4f3ec;color:#183d38;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:4vw 3vw;overflow-wrap:anywhere}
+header{border-top:6px solid #15594f;padding:22px 0}header div,h3{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+b,small,footer{font-size:13px}small,footer,.note{color:#536962}h1,h2,h3,p{margin:0}
+h1{font:700 clamp(28px,4vw,46px)/1.35 Georgia,serif;margin:16px 0 6px}
+aside{display:grid;grid-template-columns:repeat(4,1fr);background:#164e45;color:white;border-radius:12px;padding:20px 0}
+aside div{padding:0 2vw;border-left:1px solid #ffffff40}aside div:first-child{border:none}
+aside strong{display:block;font:32px Georgia,serif;color:#ffe3a5;margin-top:6px}
+h2{margin:32px 0 8px;font-size:21px}em{color:#926521;font:italic 22px Georgia;margin-right:10px}
+.note,footer{font-size:13px;margin:8px 0 16px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;background:white;font-size:14px}
+td,th{text-align:center;padding:12px 7px;border-bottom:1px solid #d6ded7;white-space:nowrap}
+th{background:#e1eae4;font-size:13px}td:nth-child(2),td:last-child{text-align:left;white-space:normal;min-width:100px}
+a,strong,.score{color:#116356;font-weight:700}a{text-underline-offset:4px}i{display:block;height:3px;background:#ac7c29}
+article{background:white;margin:14px 0;padding:18px 24px;border-left:4px solid #246b5c}
+h3{font-size:19px}h3 small,td small{color:#956721}section{border-top:1px solid #d6ded7;margin-top:10px;padding-top:10px}
+section small{margin-left:12px}section p{white-space:pre-wrap;margin-top:4px;color:#293d38}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:0}
+dt{font-size:12px;color:#536962}dd{margin:0;white-space:pre-wrap}dl .wide{grid-column:1/-1}
+@media(max-width:650px){main{padding:18px}aside{grid-template-columns:1fr 1fr;gap:16px}aside div{padding-left:16px;border:none}article{padding:14px}}
+@page{size:A4 landscape;margin:12mm}
+@media print{body{background:white;font-size:11pt}main{padding:0;max-width:none}.scroll{overflow:visible}
+aside{color:#183d38;background:white;border:1px solid #aaa;padding:8px}aside strong{color:inherit;font-size:22px}
+td,th{padding:6px 3px;font-size:9pt}td:nth-child(2),td:last-child{min-width:0;max-width:36mm}
+a{text-decoration:none}tr,section,article{break-inside:avoid}h2,h3{break-after:avoid}article{border:1px solid #aaa}header{padding:10px 0}h1{font-size:26px}}
+</style></head><body><main>
+<header><div><b>G 大調合唱團　／　甄選紀錄</b><small>匯出時間　${date}（台北）</small></div>
+<h1>${title}</h1></header>
+${content}<footer>G 大調合唱團　·　${title}　／　${date}</footer></main></body></html>`;
+}
+
+function tableReport(name, headers, rows) {
+  const cells = values => values.map(value => '<td>' + escapeReport(value) + '</td>').join('');
+  const privateNotes = headers.includes('面談內容');
+  const content = headers.length > 12 || privateNotes
+    ? rows.map(row => `<article><h3>${escapeReport(row[privateNotes ? 1 : 0])} · ${escapeReport(row[privateNotes ? 2 : 1])}</h3>
+      <dl>${headers.map((header, i) => `<div class="${['總評', '面談內容'].includes(header) ? 'wide' : ''}"><dt>${escapeReport(header)}</dt><dd>${escapeReport(row[i] || (row[i] === 0 ? 0 : '—'))}</dd></div>`).join('')}</dl></article>`).join('')
+    : `<div class="scroll"><table><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
+      <tbody>${rows.map(row => '<tr>' + cells(row) + '</tr>').join('')}</tbody></table></div>`;
+  return reportPage(name, `<p class="note">${privateNotes ? '私人紀錄，請妥善保管。' : ''}共 ${rows.length} 筆</p>${content}`);
+}
+
+function saveReport(name, html) {
+  downloadBlob(config.event.name + '-' + name + '.html', new Blob([html], { type: 'text/html;charset=utf-8' }));
+}
+
+function reportButtons(label, headers, getRows, name = label) {
+  return ['CSV', 'HTML'].map(format => button('下載' + label + '（' + format + '）', () => {
+    const rows = getRows();
+    if (!rows.length) return notify('目前沒有可下載的資料。');
+    if (format === 'CSV') download(name + '.csv', [headers, ...rows]);
+    else saveReport(name, tableReport(name, headers, rows));
+  }, 'compact-button ghost'));
+}
+
+async function downloadReport() {
+  try {
+    const results = await api('results', adminKey);
+    if (!results.resultsUnlocked) return notify('請先解鎖結果。');
+    if (!results.applicants.length) return notify('目前沒有應試資料。');
+    const html = resultsReport(results, currentScoreExclusions());
+    saveReport('試唱結果報表', html);
+  } catch (error) { notify(error.message); }
+}
+
+function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0,
   resultsUnlocked, admissions, admissionSecondVoices, questionnaireFields }, events, timerSection) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
@@ -1924,7 +2032,6 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     }, label('CSV 檔案', file), label('招生操作密碼', importPassword), preview, previewButton, applyImport));
 
 
-  const interviewJudges = judges.filter(judge => judge.stage === 'interview');
   const { detail, downloadAll } = resultsUnlocked ? judgeReviewDetails(auditionJudges, applicants) : {};
   const devices = element('details', {}, element('summary', {}, '考官裝置'),
     element('p', { className: 'muted' }, '釋放裝置後，考官可用原類型、編號與姓名重新登記，既有紀錄會保留。'),
@@ -1943,28 +2050,26 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
     exclusionControls,
     table.controls, table.content, element('div', { className: 'row metrics' },
-      button('下載目前總表', () => download('招生評分總表.csv', [headers, ...exportRows])),
-      button('下載全部考官明細', downloadAll)),
+      button('下載全場試唱報表（HTML）', downloadReport),
+      ...reportButtons('目前總表', headers, () => exportRows, '招生評分總表'),
+      ...(downloadAll ?? [])),
     element('details', { className: 'score-chart-disclosure' }, element('summary', {}, '查看分數比較圖'),
       element('section', { className: 'total-chart', ariaLabel: '分數比較' },
         element('div', { className: 'row' }, chartTitle, chartScale), chart)));
   const reviewLog = resultsUnlocked ? reviewLogPanel(eventId) : null;
-  const interviewLog = resultsUnlocked ? reviewLogPanel(eventId, true) : null;
-  const interviewPanel = resultsUnlocked ? interviewNotesPanel(interviewJudges, applicants, interviewNotes) : null;
   const queueControl = queueControls(queues);
   const staffSharing = shareLinkPanel('/home', '工作人員與考官', 'staff-qr.png');
   const applicantSharing = shareLinkPanel('/applicant/', '面試者', 'applicant-qr.png');
   const sections = adminSections([
-    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, admissionsPanel(applicants, admissions, admissionSecondVoices), detail]
+    ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, detail]
       : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
-    ['interview', '面談紀錄', ...(interviewLog ? [interviewPanel.section, interviewLog.section]
-      : [resultsUnlockPanel('面談紀錄', '本場測試結束後，輸入招生操作密碼即可查閱及下載面談紀錄。')])],
+    ['admissions', '錄取結果', resultsUnlocked ? admissionsPanel(applicants, admissions, admissionSecondVoices) :
+      resultsUnlockPanel('錄取結果', '輸入招生操作密碼解鎖後，即可編輯與下載最終錄取名單。')],
     ['review-log', '評分紀錄', reviewLog ? reviewLog.section :
       resultsUnlockPanel('評分紀錄', '本場測試結束後，輸入招生操作密碼即可查閱歷次送出的評分。')],
     ['queue', '現場叫號', queueControl.section, timerSection],
     ['roster', '應試名單', applicantRosterPanel(applicants, () => {
       renderTable();
-      interviewPanel?.refresh();
     }),
       panel(importer), questionnaireSettings(questionnaireFields)],
     ['judges', '考官管理',
@@ -1975,7 +2080,6 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     ['share-applicant', '面試者連結', applicantSharing.section],
   ], section => {
     if (section === 'review-log' && reviewLog) queueMicrotask(reviewLog.open);
-    if (section === 'interview' && interviewLog) queueMicrotask(interviewLog.open);
     if (section === 'queue') queueMicrotask(queueControl.refresh);
     if (section === 'share-staff') queueMicrotask(staffSharing.load);
     if (section === 'share-applicant') queueMicrotask(applicantSharing.load);
@@ -1988,11 +2092,11 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
         element('div', { className: 'row' },
           button('重新整理', () => show(), 'compact-button ghost'),
           resultsUnlocked ? button('鎖定結果', async () => {
-            if (!confirm('要為本場所有工作人員重新鎖定評分總表、評分紀錄和面談紀錄嗎？')) return;
+            if (!confirm('要為本場所有工作人員重新鎖定評分總表、錄取結果與評分紀錄嗎？')) return;
             try {
               await api('results-lock', adminKey, {}, events.activeEvent);
               await show();
-              notify('已鎖定本場的評分總表、評分紀錄與面談紀錄');
+              notify('已鎖定本場的評分總表、錄取結果與評分紀錄');
             } catch (error) {
               notify(error.message);
             }

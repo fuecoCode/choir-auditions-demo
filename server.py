@@ -23,7 +23,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 ITEMS = ['音準', '音色', '音感', '視譜', '節奏感']
 ADMISSION_VOICES = ('Tenor 1', 'Tenor 2', 'Bass 1', 'Bass 2')
-NOTES = ['最低音', '最高音', '聲部第一順位', '聲部第二順位', '總評', '備註']
+SHARED_NOTES = ['最低音', '最高音', '聲部第一順位', '聲部第二順位', '總評']
+NOTES = SHARED_NOTES + ['備註']
 
 MAX_PHOTO_BYTES = 2_000_000
 MAX_SUPPLEMENT_LENGTH = 500
@@ -60,6 +61,10 @@ ASSETS = {'/': ('recruitment.html', 'text/html'),
 
 def ranked_notes(notes):
     return notes[:3] + [''] + notes[3:] if len(notes) == len(NOTES) - 1 else notes
+
+
+def shared_notes(raw):
+    return ranked_notes(json.loads(raw))[:len(SHARED_NOTES)]
 
 
 
@@ -1034,7 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('此編號已由另一台裝置使用。請使用原裝置或聯絡管理端。', 409)
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
-        review_log_path = re.fullmatch(r'/api/(review-log|interview-log)(?:\?before=([1-9][0-9]{0,15}))?', self.path)
+        review_log_path = re.fullmatch(r'/api/review-log(?:\?before=([1-9][0-9]{0,15}))?', self.path)
         if questionnaire or review_log_path or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields', '/api/judge-timer-settings',
                          '/api/applicant-status', '/api/staff-check-in', '/api/queue-control', '/api/judge-timer'):
@@ -1097,8 +1102,8 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute('BEGIN')
                     if not self.results_unlocked(db):
                         raise RequestError('請先解鎖結果。', 403)
-                    before = int(review_log_path[2]) if review_log_path[2] else None
-                    return self.review_log_page(db, before, interview=review_log_path[1] == 'interview-log')
+                    before = int(review_log_path[1]) if review_log_path[1] else None
+                    return self.review_log_page(db, before)
             if self.path in ('/api/results', '/api/results-status'):
                 with self.server.results_lock:
                     unlocked = self.results_unlocked(db)
@@ -1170,8 +1175,8 @@ class Handler(BaseHTTPRequestHandler):
                 'EXISTS (SELECT 1 FROM cancelled_applicants WHERE applicant=a.id) AS cancelled FROM applicants a '
                 'LEFT JOIN applicant_checkins c ON c.applicant=a.id ORDER BY a.id')]
             if interview:
-                reviews = {row['applicant']: {'note': row['note']} for row in db.execute(
-                    'SELECT applicant, note FROM interview_notes WHERE judge=?', (judge['id'],))}
+                reviews = {row['applicant']: {'note': row['note'], 'updated': row['updated']} for row in db.execute(
+                    'SELECT applicant, note, updated FROM interview_notes WHERE judge=?', (judge['id'],))}
                 golden = None
             else:
                 reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': ranked_notes(json.loads(row['notes']))}
@@ -1238,9 +1243,8 @@ class Handler(BaseHTTPRequestHandler):
                        'WHERE r.applicant=? AND r.judge=?', (applicant, judge['id']))
         return {'ok': True}
 
-    def review_log_page(self, db, before, *, interview=False):
-        details = 'note, submitted_at AS "submittedAt" FROM interview_log ' if interview else (
-            'scores, notes, submitted_at AS "submittedAt" FROM review_log ')
+    def review_log_page(self, db, before):
+        details = 'scores, notes, submitted_at AS "submittedAt" FROM review_log '
         columns = ('SELECT id, applicant, applicant_name AS "applicantName", judge, judge_name AS "judgeName", ' + details)
         limit = REVIEW_LOG_PAGE_SIZE + 1
         if before is None:
@@ -1249,11 +1253,8 @@ class Handler(BaseHTTPRequestHandler):
             rows = db.execute(columns + 'WHERE id<? ORDER BY id DESC LIMIT ?', (before, limit)).fetchall()
         entries = [dict(row) for row in rows[:REVIEW_LOG_PAGE_SIZE]]
         for entry in entries:
-            if interview:
-                entry['judge'] -= JUDGE_OFFSETS['interview']
-            else:
-                entry['scores'] = json.loads(entry['scores'])
-                entry['notes'] = ranked_notes(json.loads(entry['notes']))
+            entry['scores'] = json.loads(entry['scores'])
+            entry['notes'] = shared_notes(entry['notes'])
         return {'entries': entries, 'nextBefore': entries[-1]['id'] if len(rows) == limit else None}
 
     def update_timer(self, db, body):
@@ -1611,12 +1612,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def result_records(self, db, applicant=None):
         parameters = () if applicant is None else (applicant,)
-        notes_where = '' if applicant is None else 'WHERE n.applicant=? '
         reviews_where = '' if applicant is None else 'WHERE r.applicant=? '
-        notes = [dict(row) for row in db.execute(
-            'SELECT n.applicant, n.judge-? AS judge, n.note, n.updated '
-            f'FROM interview_notes n {notes_where}ORDER BY n.applicant, n.judge',
-            (JUDGE_OFFSETS['interview'], *parameters))]
         reviews = {}
         for row in db.execute(
             'SELECT r.*, g.applicant IS NOT NULL AS golden FROM reviews r '
@@ -1626,12 +1622,12 @@ class Handler(BaseHTTPRequestHandler):
             review = dict(row)
             review['golden'] = bool(review['golden'])
             review['scores'] = json.loads(review['scores'])
-            review['notes'] = ranked_notes(json.loads(review['notes']))
+            review['notes'] = shared_notes(review['notes'])
             reviews.setdefault(row['applicant'], []).append(review)
         votes_where = '' if applicant is None else 'WHERE applicant=? '
         golden_counts = {row['applicant']: row['votes'] for row in db.execute(
             f'SELECT applicant, COUNT(*) AS votes FROM golden_votes {votes_where}GROUP BY applicant', parameters)}
-        return notes, reviews, golden_counts
+        return reviews, golden_counts
 
     def staff_questionnaire(self, db, applicant):
         db.execute('BEGIN')
@@ -1641,8 +1637,8 @@ class Handler(BaseHTTPRequestHandler):
         result = {**visible_questionnaire(person, questionnaire_visibility(db)),
                   'supplement': questionnaire_supplement(db, applicant)}
         if self.results_unlocked(db):
-            notes, reviews, golden_counts = self.result_records(db, applicant)
-            result['results'] = {'judges': self.result_judges(db), 'interviewNotes': notes,
+            reviews, golden_counts = self.result_records(db, applicant)
+            result['results'] = {'judges': self.result_judges(db),
                                  'reviews': reviews.get(applicant, []), 'goldenCount': golden_counts.get(applicant, 0)}
         return result
 
@@ -1658,7 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
         roster = applicant_roster(db)
         if not unlocked:
             return {**result, 'applicants': roster}
-        result['interviewNotes'], reviews, golden_counts = self.result_records(db)
+        reviews, golden_counts = self.result_records(db)
         applicants = []
         for row in roster:
             entries = reviews.get(row['id'], [])

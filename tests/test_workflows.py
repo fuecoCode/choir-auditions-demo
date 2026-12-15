@@ -210,7 +210,30 @@ class WorkflowTests(unittest.TestCase):
         with events.active() as (db, _):
             self.assertEqual(db.execute('SELECT name FROM applicants').fetchone()['name'], '乙')
 
-    def test_interview_history_is_locked_and_keeps_both_notes(self):
+    def test_audition_remarks_are_private(self):
+        self.settings.score_max = 10
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,甲\n')
+            with db:
+                db.execute("INSERT INTO judges VALUES (1, '甲考官', 'staff:one'), (2, '乙考官', 'staff:two')")
+        for notes in (['C3', 'C5', '', '舊總評', '私人舊備註'], ['C3', 'C5', '', '', '新總評', '私人新備註']):
+            status, _, _ = self.request('POST', '/api/review', {
+                'applicant': 1, 'scores': [8] * len(server.ITEMS), 'notes': notes,
+            }, 'staff:one')
+            self.assertEqual(status, 200)
+        own = self.request('GET', '/api/roster', token='staff:one')[1]
+        self.assertEqual(own['applicants'][0]['review']['notes'], notes)
+        other = self.request('GET', '/api/roster', token='staff:two')[1]
+        self.assertIsNone(other['applicants'][0]['review'])
+        self.request('POST', '/api/results-unlock', {'finished': True, 'password': 'operations-test'}, self.admin_token)
+        for path in ('/api/results', '/api/staff-questionnaire/1', '/api/review-log'):
+            status, result, _ = self.request('GET', path, token=self.admin_token)
+            self.assertEqual(status, 200)
+            self.assertIn('新總評', str(result))
+            self.assertNotIn('私人', str(result))
+        self.assertEqual(result['entries'][1]['notes'], ['C3', 'C5', '', '', '舊總評'])
+
+    def test_interview_notes_are_private_even_after_unlock(self):
         judge = server.JUDGE_OFFSETS['interview'] + 1
         token = 'staff:interview-test'
         with self.active() as (db, _):
@@ -220,12 +243,25 @@ class WorkflowTests(unittest.TestCase):
         for note in ('原紀錄', '更新紀錄'):
             response = self.request('POST', '/api/interview-note', {'applicant': 1, 'note': note}, token)
             self.assertEqual(response[0], 200)
-        self.assertEqual(self.request('GET', '/api/interview-log', token=self.admin_token)[0], 403)
-        self.request('POST', '/api/results-unlock', {'finished': True, 'password': 'operations-test'}, self.admin_token)
-        status, result, _ = self.request('GET', '/api/interview-log', token=self.admin_token)
-        self.assertEqual(status, 200)
-        self.assertEqual([(row['judge'], row['note']) for row in result['entries']],
-                         [(1, '更新紀錄'), (1, '原紀錄')])
+        with self.active() as (db, _):
+            with db:
+                db.execute('INSERT INTO judges VALUES (?, ?, ?)', (judge + 1, '乙考官', 'staff:other'))
+        for unlocked in (False, True):
+            if unlocked:
+                response = self.request('POST', '/api/results-unlock',
+                                        {'finished': True, 'password': 'operations-test'}, self.admin_token)
+                self.assertEqual(response[0], 200)
+            self.assertEqual(self.request('GET', '/api/interview-log', token=self.admin_token)[0], 404)
+            for path in ('/api/results', '/api/staff-questionnaire/1'):
+                status, result, _ = self.request('GET', path, token=self.admin_token)
+                self.assertEqual(status, 200)
+                self.assertNotIn('interviewNotes', str(result))
+                self.assertNotIn('更新紀錄', str(result))
+        own = self.request('GET', '/api/roster', token=token)[1]['applicants'][0]['review']
+        self.assertEqual(own['note'], '更新紀錄')
+        self.assertTrue(own['updated'])
+        other = self.request('GET', '/api/roster', token='staff:other')[1]
+        self.assertIsNone(other['applicants'][0]['review'])
 
     def test_check_in_and_undo_queue_progress(self):
         handler = server.Handler.__new__(server.Handler)
