@@ -493,7 +493,7 @@ async function openCalledApplicant(current) {
   }
 }
 
-function judgeQueueStatus(updateSupplements, activeQueueNumber = null) {
+function judgeQueueStatus(updateSupplements, activeQueueNumber = null, onCurrentChange) {
   const eventId = config.event.id;
   const token = judgeToken;
   const values = {};
@@ -573,6 +573,7 @@ function judgeQueueStatus(updateSupplements, activeQueueNumber = null) {
     renderTimer();
     renderStage('interview', queue?.interview.current, Boolean(queue));
     renderStage('audition', queue?.audition.current, Boolean(queue));
+    onCurrentChange?.(queue?.[judgeStage]?.current ?? null);
     if (queue?.supplements) {
       updateSupplements(queue.supplements);
       supplementsVersion = queue.supplementsVersion;
@@ -618,6 +619,14 @@ function showRoster({ judge, applicants }) {
     ariaLabel: interview ? '面談紀錄狀態' : '評分狀態' }, filterButtons.map(({ node }) => node));
   const list = element('div', { className: 'roster' });
   const supplementBadges = new Map();
+  const rowsByNumber = new Map();
+  let currentNumber = null;
+  function highlightCurrent(nextNumber) {
+    const previous = rowsByNumber.get(currentNumber);
+    if (currentNumber !== nextNumber) previous?.removeAttribute('aria-current');
+    currentNumber = nextNumber;
+    rowsByNumber.get(currentNumber)?.setAttribute('aria-current', 'true');
+  }
   function updateSupplements(supplements) {
     for (const person of applicants) {
       person.supplement = supplements[person.id] ?? '';
@@ -627,6 +636,7 @@ function showRoster({ judge, applicants }) {
   }
   function update() {
     supplementBadges.clear();
+    rowsByNumber.clear();
     const query = search.value.trim().toLowerCase();
     const matches = ordered.filter(person =>
       ((person.queueNumber != null && number(person.queueNumber).includes(query)) || person.name.toLowerCase().includes(query)) &&
@@ -638,13 +648,17 @@ function showRoster({ judge, applicants }) {
       const item = button('', () => showReview(judge, person, goldenPerson), classes);
       const badge = element('span', { className: 'supplement-badge', hidden: !person.supplement }, '有現場補充 · 第五部分');
       supplementBadges.set(person.id, badge);
+      if (person.queueNumber != null && !person.cancelled) rowsByNumber.set(person.queueNumber, item);
       item.append(
         element('span', { className: 'person-number' }, queueLabel(person)),
-        element('span', { className: 'person-body' }, element('span', { className: 'person-name' }, person.name), badge),
+        element('span', { className: 'person-body' },
+          element('span', { className: 'current-call' }, interview ? '目前面試' : '目前試唱'),
+          element('span', { className: 'person-name' }, person.name), badge),
         element('span', { className: 'status' }, person.cancelled ? '已取消面試' : judge.goldenApplicant === person.id ? '★ Golden' :
           person.review ? done : pending));
       return item;
     }));
+    highlightCurrent(currentNumber);
     if (!matches.length) list.append(element('p', { className: 'muted' }, applicants.length ? '沒有符合條件的應試者。' : '等待管理端匯入問卷資料。'));
   }
   search.oninput = update;
@@ -673,7 +687,7 @@ function showRoster({ judge, applicants }) {
   }
   app.replaceChildren(
     headerBar,
-    judgeQueueStatus(updateSupplements),
+    judgeQueueStatus(updateSupplements, null, highlightCurrent),
     element('div', { className: 'roster-controls' }, search, filterBar),
     list);
 }

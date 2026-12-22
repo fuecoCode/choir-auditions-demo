@@ -1600,6 +1600,28 @@ details summary:hover {
   background: #fffdf6;
 }
 
+.person .current-call {
+  display: none;
+}
+
+.person[aria-current="true"] {
+  border-color: var(--green);
+  background: #e1f4eb;
+  box-shadow: inset 4px 0 var(--green);
+}
+
+.person[aria-current="true"] .person-number {
+  background: var(--green);
+  color: white;
+}
+
+.person[aria-current="true"] .current-call {
+  display: block;
+  color: var(--green);
+  font-size: 0.82rem;
+  font-weight: 750;
+}
+
 .person .status {
   font-size: 0.82rem;
   font-weight: 660;
