@@ -283,6 +283,22 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn('私人', str(result))
         self.assertEqual(result['entries'][1]['notes'], ['C3', 'C5', '', '', '舊總評'])
 
+    def test_only_interview_judges_can_upload_photos(self):
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0912345678,a@example.com\n')
+            with db:
+                for stage in ('audition', 'interview'):
+                    db.execute('INSERT INTO judges VALUES (?, ?, ?)',
+                               (server.JUDGE_OFFSETS[stage] + 1, stage, 'staff:' + stage))
+        applicant = self.request('POST', '/api/applicant', {'email': 'a@example.com', 'phone': '0912345678'})[1]['token']
+        path = '/api/photos/1'
+        self.assertEqual(self.request('POST', path, {'jpeg': '/9j//9k='}, 'staff:interview')[0], 200)
+        for url, token in [(path, 'staff:audition'), ('/api/applicant-photo', applicant),
+                           ('/api/staff-questionnaire/1/photo', self.admin_token)]:
+            with self.subTest(url=url):
+                self.assertIn(self.request('POST', url, {'jpeg': '/9j/AP/Z'}, token)[0], (400, 403))
+                self.assertEqual(self.request('GET', url, token=token)[:2], (200, b'\xff\xd8\xff\xff\xd9'))
+
     def test_interview_notes_are_private_even_after_unlock(self):
         judge = server.JUDGE_OFFSETS['interview'] + 1
         token = 'staff:interview-test'

@@ -48,7 +48,7 @@ function questionnairePhoto(value) {
   return null;
 }
 
-function photoSection(person, path, token, { readOnly = false, eventId, cameraFacing = 'environment' } = {}) {
+function photoSection(person, path, token, { readOnly = true, eventId, cameraFacing = 'environment' } = {}) {
   function element(tag, attrs, ...children) {
     const node = Object.assign(document.createElement(tag), attrs);
     node.append(...children.filter(child => child != null));

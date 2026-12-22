@@ -1002,7 +1002,9 @@ class Handler(BaseHTTPRequestHandler):
             record = self.applicant_session(db, token)
             number = record['id']
             if self.path == '/api/applicant-photo':
-                return self.photo(db, number, token, body, submitted=True)
+                if self.command != 'GET':
+                    raise RequestError('僅面試考官可上傳照片。', 403)
+                return self.photo(db, number)
             if route == ('POST', '/api/applicant-check-in'):
                 return self.check_in(db, number, token)
             if route == ('POST', '/api/applicant-supplement'):
@@ -1064,7 +1066,7 @@ class Handler(BaseHTTPRequestHandler):
             self.check_event_header()
             if questionnaire and self.command == 'GET':
                 if questionnaire[2]:
-                    return self.photo(db, int(questionnaire[1]), token, body)
+                    return self.photo(db, int(questionnaire[1]))
                 with self.server.results_lock:
                     return self.staff_questionnaire(db, int(questionnaire[1]))
             if route == ('POST', '/api/questionnaire-fields'):
@@ -1192,7 +1194,11 @@ class Handler(BaseHTTPRequestHandler):
                 result['supplements'] = supplements
             return result
         if photo_path:
-            return self.photo(db, int(photo_path[1]), token, body)
+            if self.command == 'GET':
+                return self.photo(db, int(photo_path[1]))
+            if not interview:
+                raise RequestError('僅面試考官可上傳照片。', 403)
+            return self.upload_photo(db, int(photo_path[1]), token, body)
         if route == ('GET', '/api/roster'):
             db.execute('BEGIN')
             roster = [dict(row) for row in db.execute(
@@ -1430,16 +1436,16 @@ class Handler(BaseHTTPRequestHandler):
                            'ON CONFLICT(field) DO UPDATE SET visible=excluded.visible', (key, int(visible)))
         return {'ok': True}
 
-    def photo(self, db, applicant, token, body, submitted=False):
-        if self.command == 'GET':
-            record = None if submitted else db.execute(
-                'SELECT jpeg FROM applicant_photos WHERE applicant=?', (applicant,)).fetchone()
-            if record is None:
-                record = db.execute('SELECT jpeg FROM applicant_submitted_photos WHERE applicant=?', (applicant,)).fetchone()
-            if record is None:
-                raise RequestError('尚未上傳照片。', 404)
-            return record['jpeg']
+    def photo(self, db, applicant):
+        record = db.execute(
+            'SELECT jpeg FROM applicant_photos WHERE applicant=?', (applicant,)).fetchone()
+        if record is None:
+            record = db.execute('SELECT jpeg FROM applicant_submitted_photos WHERE applicant=?', (applicant,)).fetchone()
+        if record is None:
+            raise RequestError('尚未上傳照片。', 404)
+        return record['jpeg']
 
+    def upload_photo(self, db, applicant, token, body):
         encoded = body.get('jpeg')
         if not isinstance(encoded, str):
             raise RequestError('請選擇一張照片。')
@@ -1453,16 +1459,6 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError('照片不可超過 2 MB。', 413)
         if not jpeg.startswith(b'\xff\xd8\xff') or not jpeg.endswith(b'\xff\xd9'):
             raise RequestError('請上傳 JPEG 照片。')
-        if submitted:
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                if self.applicant_session(db, token)['id'] != applicant:
-                    raise RequestError('請重新登入面試者專區。', 401)
-                db.execute('INSERT INTO applicant_submitted_photos VALUES (?, ?) '
-                           'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
-                db.execute('INSERT INTO applicant_photos(applicant, jpeg) VALUES (?, ?) '
-                           'ON CONFLICT(applicant) DO UPDATE SET jpeg=excluded.jpeg', (applicant, jpeg))
-            return {'ok': True}
         with db:
             cursor = db.execute(
                 'INSERT INTO applicant_photos(applicant, jpeg) '
