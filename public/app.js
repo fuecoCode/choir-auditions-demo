@@ -1851,7 +1851,7 @@ function resultsReport({ applicants, judges }, exclusions) {
     .map(([label, value]) => `<div>${label}<strong>${value}</strong></div>`).join('')}</aside>
 <h2><em>01</em>成績總覽</h2>
 <p class="note">計分設定：${rules.join('、') || '採計全部評分'}。評齊前的名次為暫列。點選姓名可跳至總評。</p>
-<div class="scroll"><table><thead><tr>${['名次','編號／稱呼',...config.items,'綜合','Golden','已評','計分份數']
+<div class="scroll"><table class="ranking"><thead><tr>${['名次','編號／稱呼',...config.items,'綜合','Golden','已評','計分份數']
     .map(item => '<th>' + escape(item) + '</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>
 <h2><em>02</em>音域、聲部建議與總評</h2>
 <p class="note">依考官原始評分列出，聲部依建議順位排列。剔除設定只影響分數與排名。</p>
@@ -1876,7 +1876,8 @@ aside strong{display:block;font:32px Georgia,serif;color:#ffe3a5;margin-top:6px}
 h2{margin:32px 0 8px;font-size:21px}em{color:#926521;font:italic 22px Georgia;margin-right:10px}
 .note,footer{font-size:13px;margin:8px 0 16px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;background:white;font-size:14px}
 td,th{text-align:center;padding:12px 7px;border-bottom:1px solid #d6ded7;white-space:nowrap}
-th{background:#e1eae4;font-size:13px}td:nth-child(2),td:last-child{text-align:left;white-space:normal;min-width:100px}
+th{background:#e1eae4;font-size:13px}.ranking td:nth-child(2),.ranking td:last-child{text-align:left;white-space:normal;min-width:100px}
+.records td:nth-child(2){white-space:normal;min-width:6em}
 a,strong,.score{color:#116356;font-weight:700}a{text-underline-offset:4px}i{display:block;height:3px;background:#ac7c29}
 article{background:white;margin:14px 0;padding:18px 24px;border-left:4px solid #246b5c}
 h3{font-size:19px}h3 small,td small{color:#956721}section{border-top:1px solid #d6ded7;margin-top:10px;padding-top:10px}
@@ -1887,7 +1888,7 @@ dt{font-size:12px;color:#536962}dd{margin:0;white-space:pre-wrap}dl .wide{grid-c
 @page{size:A4 landscape;margin:12mm}
 @media print{body{background:white;font-size:11pt}main{padding:0;max-width:none}.scroll{overflow:visible}
 aside{color:#183d38;background:white;border:1px solid #aaa;padding:8px}aside strong{color:inherit;font-size:22px}
-td,th{padding:6px 3px;font-size:9pt}td:nth-child(2),td:last-child{min-width:0;max-width:36mm}
+td,th{padding:6px 3px;font-size:9pt}.ranking td:nth-child(2),.ranking td:last-child{min-width:0;max-width:36mm}
 a{text-decoration:none}tr,section,article{break-inside:avoid}h2,h3{break-after:avoid}article{border:1px solid #aaa}header{padding:10px 0}h1{font-size:26px}}
 </style></head><body><main>
 <header><div><b>G 大調合唱團　／　甄選紀錄</b><small>匯出時間　${date}（台北）</small></div>
@@ -1901,7 +1902,7 @@ function tableReport(name, headers, rows) {
   const content = headers.length > 12 || privateNotes
     ? rows.map(row => `<article><h3>${escapeReport(row[privateNotes ? 1 : 0])} · ${escapeReport(row[privateNotes ? 2 : 1])}</h3>
       <dl>${headers.map((header, i) => `<div class="${['總評', '面談內容'].includes(header) ? 'wide' : ''}"><dt>${escapeReport(header)}</dt><dd>${escapeReport(row[i] || (row[i] === 0 ? 0 : '—'))}</dd></div>`).join('')}</dl></article>`).join('')
-    : `<div class="scroll"><table><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
+    : `<div class="scroll"><table class="records"><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
       <tbody>${rows.map(row => '<tr>' + cells(row) + '</tr>').join('')}</tbody></table></div>`;
   return reportPage(name, `<p class="note">${privateNotes ? '私人紀錄，請妥善保管。' : ''}共 ${rows.length} 筆</p>${content}`);
 }

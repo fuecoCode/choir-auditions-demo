@@ -23,6 +23,8 @@ assert.doesNotMatch(html, /錄取|admissions/);
 const list = tableReport('最終錄取名單', ['報名編號', '稱呼', '第一順位', '第二順位'],
   [['01', '小禾', 'Tenor 2', 'Bass 1'], ['02', '阿澄', 'Bass 1', '—']]);
 assert.match(list, /阿澄/);
+assert.match(list, /<table class="records">/);
+assert.match(html, /<table class="ranking">/);
 assert.doesNotMatch(list, /音色溫暖|Golden|總評|小川/);
 if (process.argv[3]) fs.writeFileSync(process.argv[3], list);
 const notes = tableReport('面談紀錄', ['場次', '編號', '稱呼', '面談內容'], [['示範', '01', '甲', '<script>']]);
