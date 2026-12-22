@@ -467,12 +467,6 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS stage_queue_progress(
         stage TEXT PRIMARY KEY, progress TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS finished_applicants(
-        applicant INTEGER PRIMARY KEY REFERENCES applicants(id)
-    );
-    CREATE TABLE IF NOT EXISTS completion_message(
-        singleton INTEGER PRIMARY KEY CHECK(singleton=1), message TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS cancelled_applicants(
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id)
     );
@@ -504,6 +498,10 @@ def initialize(db):
 
 
 def initialize_event_tables(db):
+    db.execute('CREATE TABLE IF NOT EXISTS finished_applicants ('
+               'applicant INTEGER PRIMARY KEY REFERENCES applicants(id))')
+    db.execute('CREATE TABLE IF NOT EXISTS completion_message ('
+               'singleton INTEGER PRIMARY KEY CHECK(singleton=1), message TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS applicant_credentials ('
                'applicant INTEGER PRIMARY KEY REFERENCES applicants(id) ON DELETE CASCADE, '
                'email TEXT NOT NULL, phone TEXT NOT NULL)')

@@ -76,6 +76,25 @@ class WorkflowTests(unittest.TestCase):
         return self.request('POST', '/api/import',
                             {'csv': csv, 'password': 'operations-test', **options}, self.admin_token)
 
+    def test_existing_event_upgrades_completion_tables(self):
+        events = server.EventDatabases(lambda: server.connect(self.path), self.path, 10, 3)
+        event = events.manage('POST', {'action': 'create', 'name': '第二場'})['event']
+        events.manage('POST', {'action': 'activate', 'event': event['id'], 'previous': 'default'})
+        with events.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,乙\n')
+            # Simulate the schema before v1.31.0 in this temporary event.
+            db.execute('DROP TABLE finished_applicants')
+            db.execute('DROP TABLE completion_message')
+        self.settings.events = events
+        self.event = event
+        with self.active() as (catalog, _):
+            events.upgrade_event_tables(catalog)
+        status, results, _ = self.request('GET', '/api/results', token=self.admin_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(results['completionMessage'], server.DEFAULT_COMPLETION_MESSAGE)
+        self.assertFalse(results['applicants'][0]['finished'])
+        self.assertEqual(results['applicants'][0]['name'], '乙')
+
     def test_completion_message(self):
         with self.active() as (db, _):
             server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0912345678,a@example.com\n')
