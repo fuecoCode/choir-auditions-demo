@@ -273,6 +273,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(status, 200)
         own = self.request('GET', '/api/roster', token='staff:one')[1]
         self.assertEqual(own['applicants'][0]['review']['notes'], notes)
+        self.assertTrue(own['applicants'][0]['review']['updated'])
         other = self.request('GET', '/api/roster', token='staff:two')[1]
         self.assertIsNone(other['applicants'][0]['review'])
         self.request('POST', '/api/results-unlock', {'finished': True, 'password': 'operations-test'}, self.admin_token)

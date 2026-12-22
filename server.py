@@ -1210,7 +1210,8 @@ class Handler(BaseHTTPRequestHandler):
                     'SELECT applicant, note, updated FROM interview_notes WHERE judge=?', (judge['id'],))}
                 golden = None
             else:
-                reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'notes': ranked_notes(json.loads(row['notes']))}
+                reviews = {row['applicant']: {'scores': json.loads(row['scores']), 'updated': row['updated'],
+                                              'notes': ranked_notes(json.loads(row['notes']))}
                            for row in db.execute('SELECT * FROM reviews WHERE judge=?', (judge['id'],))}
                 golden = db.execute('SELECT applicant FROM golden_votes WHERE judge=?', (judge['id'],)).fetchone()
             visibility = questionnaire_visibility(db)

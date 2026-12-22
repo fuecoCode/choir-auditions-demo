@@ -39,3 +39,23 @@ assert.doesNotMatch(filtered, /<script>|私人/);
 assert.match(filtered, /&lt;script&gt;/);
 assert.equal(filtered.match(/<tr><td>1<\/td>/g).length, 2);
 assert.match(filtered, /44[.]00/);
+
+const personalReport = new Function('config', 'number', source.slice(source.indexOf('function personalReport('),
+  source.indexOf('function showRoster(')) + 'return personalReport;')({
+    ...config, notes: ['最低音', '最高音', '聲部第一順位', '聲部第二順位', '總評', '備註'],
+  }, number);
+const owner = { id: 1, name: '考官甲', stage: 'audition', goldenApplicant: 2 };
+const roster = applicants.map(({ id, name }) => ({ id, name }));
+assert.deepEqual(personalReport({ ...owner, goldenApplicant: null }, roster).rows, []);
+roster[0].review = { scores: [9, 8, 9, 10, 9],
+  notes: ['C3', 'G4', 'Tenor 2', 'Bass 1', '音色溫暖，樂句收尾自然。', '私人備註'], updated: '2026-12-23 01:02:03' };
+const personal = personalReport(owner, roster);
+assert.equal(personal.rows.length, 2);
+for (const row of personal.rows) assert.equal(row.length, personal.headers.length);
+assert.deepEqual(personal.rows[0], [config.event.name, '01', '小禾', '01', '考官甲',
+  9, 8, 9, 10, 9, 45, '', 'C3', 'G4', 'Tenor 2', 'Bass 1', '音色溫暖，樂句收尾自然。', '私人備註', roster[0].review.updated]);
+assert.equal(personal.rows[1][personal.headers.indexOf('Golden')], '是');
+assert.equal(personal.rows[1][personal.headers.indexOf('合計')], '');
+roster[0].review = { note: '面談內容測試', updated: '2026-12-23 01:03:00' };
+assert.deepEqual(personalReport({ ...owner, stage: 'interview' }, roster).rows,
+  [[config.event.name, '01', '小禾', '01', '考官甲', '面談內容測試', roster[0].review.updated]]);

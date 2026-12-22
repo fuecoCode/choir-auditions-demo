@@ -589,6 +589,27 @@ function judgeQueueStatus(updateSupplements, activeQueueNumber = null, onCurrent
   return strip;
 }
 
+function personalReport(judge, applicants) {
+  const interview = judge.stage === 'interview';
+  const fields = interview ? ['面談內容'] : [...config.items, '合計', 'Golden', ...config.notes];
+  const headers = ['場次', '報名編號', '稱呼', '考官編號', '考官姓名', ...fields, '更新時間（UTC）'];
+  const rows = [];
+  for (const { id, name, review } of applicants) {
+    const golden = !interview && judge.goldenApplicant === id;
+    if (!review && !golden) continue;
+    const row = [config.event.name, number(id), name, number(judge.id), judge.name];
+    if (interview) {
+      row.push(review.note);
+    } else {
+      const total = review ? review.scores.reduce((sum, score) => sum + score, 0) : '';
+      row.push(...config.items.map((_, i) => review?.scores[i] ?? ''), total, golden ? '是' : '',
+        ...config.notes.map((_, i) => review?.notes[i] ?? ''));
+    }
+    rows.push([...row, review?.updated ?? '']);
+  }
+  return { headers, rows };
+}
+
 function showRoster({ judge, applicants }) {
   staffLogout.textContent = '登出並釋放裝置';
   const interview = judge.stage === 'interview';
@@ -677,14 +698,12 @@ function showRoster({ judge, applicants }) {
     element('p', { className: 'page-subtitle',
       textContent: [config.event?.name, judgeLabel(judge), done + ' ' + completed + '/' + applicants.length].filter(Boolean).join(' · ') }),
     progress);
-  if (interview) {
-    const headers = ['場次', '報名編號', '稱呼', '考官編號', '考官姓名', '面談內容', '更新時間（UTC）'];
-    const rows = applicants.filter(person => person.review).map(({ id, name, review }) =>
-      [config.event.name, number(id), name, number(judge.id), judge.name, review.note, review.updated]);
-    const exports = reportButtons('我的面談紀錄', headers, () => rows, '面談紀錄-' + judgeLabel(judge));
-    exports.forEach(control => { control.disabled = !completed; });
-    headerBar.append(element('div', { className: 'row' }, exports));
-  }
+  const title = interview ? '面談紀錄' : '試唱紀錄';
+  const { headers, rows } = personalReport(judge, applicants);
+  const exports = reportButtons('我的' + title, headers, () => rows, title + '-' + judgeLabel(judge));
+  exports.forEach(control => { control.disabled = !rows.length; });
+  headerBar.append(element('div', { className: 'row' }, exports));
+  if (!interview) headerBar.append(element('small', { className: 'muted' }, '下載檔案包含您的私人備註，請妥善保管。'));
   app.replaceChildren(
     headerBar,
     judgeQueueStatus(updateSupplements, null, highlightCurrent),
