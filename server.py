@@ -467,6 +467,12 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS stage_queue_progress(
         stage TEXT PRIMARY KEY, progress TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS finished_applicants(
+        applicant INTEGER PRIMARY KEY REFERENCES applicants(id)
+    );
+    CREATE TABLE IF NOT EXISTS completion_message(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), message TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS cancelled_applicants(
         applicant INTEGER PRIMARY KEY REFERENCES applicants(id)
     );
@@ -583,12 +589,21 @@ def questionnaire_supplements(db):
     return {row['applicant']: row['content'] for row in db.execute('SELECT * FROM questionnaire_supplements')}
 
 
+DEFAULT_COMPLETION_MESSAGE = '感謝你參與今日的面試，面試結果將會透過當初確認報名的平台通知您'
+
+
+def completion_message(db):
+    row = db.execute('SELECT message FROM completion_message WHERE singleton=1').fetchone()
+    return row['message'] if row else DEFAULT_COMPLETION_MESSAGE
+
+
 def applicant_roster(db):
     rows = db.execute(
         'SELECT a.id, a.name, c.number AS "queueNumber", '
+        'EXISTS (SELECT 1 FROM finished_applicants WHERE applicant=a.id) AS finished, '
         'EXISTS (SELECT 1 FROM cancelled_applicants WHERE applicant=a.id) AS cancelled '
         'FROM applicants a LEFT JOIN applicant_checkins c ON c.applicant=a.id ORDER BY a.id')
-    return [dict(row) | {'cancelled': bool(row['cancelled'])} for row in rows]
+    return [dict(row) | {'cancelled': bool(row['cancelled']), 'finished': bool(row['finished'])} for row in rows]
 
 
 def queue_people(db):
@@ -997,11 +1012,14 @@ class Handler(BaseHTTPRequestHandler):
             checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
             queue_number = checkin['number'] if checkin else None
             cancelled = self.applicant_cancelled(db, number)
+            finished = db.execute('SELECT 1 FROM finished_applicants WHERE applicant=?', (number,)).fetchone()
+            status = {'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event,
+                      'completionMessage': completion_message(db) if finished and not cancelled else None}
             if self.path == '/api/applicant-session':
-                return {'id': number, 'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event}
+                return {'id': number, **status}
             return {**visible_questionnaire(record, questionnaire_visibility(db), self.server.applicant_fields),
                     'supplement': questionnaire_supplement(db, number),
-                    'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event}
+                    **status}
         if route == ('POST', '/api/applicant-logout'):
             with db:
                 db.execute('BEGIN IMMEDIATE')
@@ -1042,7 +1060,7 @@ class Handler(BaseHTTPRequestHandler):
         review_log_path = re.fullmatch(r'/api/review-log(?:\?before=([1-9][0-9]{0,15}))?', self.path)
         if questionnaire or review_log_path or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields', '/api/judge-timer-settings',
-                         '/api/applicant-status', '/api/staff-check-in', '/api/queue-control', '/api/judge-timer'):
+                         '/api/completion-message', '/api/applicant-status', '/api/staff-check-in', '/api/queue-control', '/api/judge-timer'):
             if not self.valid_admin_session(token):
                 raise RequestError('管理密碼有誤。', 401)
             self.check_event_header()
@@ -1120,6 +1138,15 @@ class Handler(BaseHTTPRequestHandler):
             if route == ('GET', '/api/queue-control'):
                 db.execute('BEGIN')
                 return queue_status(db)
+            if route == ('POST', '/api/completion-message'):
+                self.verify_operations_password(body.get('password'))
+                message = body.get('message')
+                if not isinstance(message, str) or not 1 <= len(message.strip()) <= 1000 or '\0' in message:
+                    raise RequestError('請輸入 1 至 1000 字的面試結束訊息。')
+                with db:
+                    db.execute('INSERT INTO completion_message VALUES (1, ?) ON CONFLICT(singleton) '
+                               'DO UPDATE SET message=excluded.message', (message.strip(),))
+                return {'message': message.strip()}
             if route == ('POST', '/api/applicant-status'):
                 return self.update_applicant_status(db, body)
             if route == ('POST', '/api/staff-check-in'):
@@ -1470,6 +1497,20 @@ class Handler(BaseHTTPRequestHandler):
         return db.execute('SELECT 1 FROM cancelled_applicants WHERE applicant=?', (number,)).fetchone() is not None
 
     def update_applicant_status(self, db, body):
+        if 'finished' in body:
+            number, finished = body.get('applicant'), body['finished']
+            if type(number) is not int or not 1 <= number <= 999_999_999 or type(finished) is not bool or 'cancelled' in body:
+                raise RequestError('請提供有效的應試者及狀態。')
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if finished:
+                    if self.applicant_cancelled(db, number) or not db.execute(
+                            'SELECT 1 FROM applicant_checkins WHERE applicant=?', (number,)).fetchone():
+                        raise RequestError('只能為已報到且未取消的應試者標記面試結束。', 409)
+                    db.execute('INSERT INTO finished_applicants VALUES (?) ON CONFLICT DO NOTHING', (number,))
+                else:
+                    db.execute('DELETE FROM finished_applicants WHERE applicant=?', (number,))
+            return {'finished': finished}
         number, cancelled = body.get('applicant'), body.get('cancelled')
         if type(number) is not int or not 1 <= number <= 999_999_999 or type(cancelled) is not bool:
             raise RequestError('請提供有效的應試者及狀態。')
@@ -1478,6 +1519,7 @@ class Handler(BaseHTTPRequestHandler):
             if not db.execute('SELECT 1 FROM applicants WHERE id=?', (number,)).fetchone():
                 raise RequestError('名單中找不到這位應試者。', 404)
             if cancelled:
+                db.execute('DELETE FROM finished_applicants WHERE applicant=?', (number,))
                 db.execute('INSERT INTO cancelled_applicants VALUES (?) ON CONFLICT DO NOTHING', (number,))
                 for stage, (current, progress) in stage_queue_states(db).items():
                     if current == number:
@@ -1647,7 +1689,7 @@ class Handler(BaseHTTPRequestHandler):
         unlocked = self.results_unlocked(db)
         judges = self.result_judges(db)
         timers = staff_timer_status(db)
-        result = {'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
+        result = {'completionMessage': completion_message(db), 'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
                   'timerSettings': {stage: timer['enabled'] for stage, timer in timers.items()}, 'timers': timers,
                   'questionnaireFields': questionnaire_fields(db, questionnaire_visibility(db)),
                   'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked}

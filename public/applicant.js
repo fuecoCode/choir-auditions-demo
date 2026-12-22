@@ -137,6 +137,11 @@ async function initQuestionnaire() {
     const titles = { interview: '面試', audition: '試唱' };
     let refreshing = false;
     let checkInRevision = 0;
+    function showCompletion(message) {
+      const text = document.querySelector('#completion-message');
+      if (text.textContent !== (message ?? '')) text.textContent = message ?? '';
+      document.querySelector('#completion-panel').hidden = !message;
+    }
     function showCheckIn(queueNumber, cancelled) {
       checkIn.hidden = guide.hidden = cancelled || queueNumber != null;
       if (cancelled || queueNumber == null) showCall('');
@@ -168,10 +173,11 @@ async function initQuestionnaire() {
           return;
         }
         if (!session.ok || !queue.ok) throw new Error();
-        const [{ queueNumber, cancelled, event }, snapshot] = await Promise.all([session.json(), queue.json()]);
+        const [{ queueNumber, cancelled, event, completionMessage }, snapshot] = await Promise.all([session.json(), queue.json()]);
         if (currentToken() !== token || checkIn.disabled || checkInRevision !== revision) return;
         showCheckIn(queueNumber, cancelled);
-        const called = cancelled || queueNumber == null || event?.id !== snapshot.event?.id ? [] :
+        showCompletion(completionMessage);
+        const called = completionMessage || cancelled || queueNumber == null || event?.id !== snapshot.event?.id ? [] :
           Object.keys(titles).filter(stage => snapshot[stage]?.current === queueNumber).map(stage => titles[stage]);
         showCall(called.length ? '輪到您了，請前往' + called.join('、') + '區。' : '');
       } catch {
@@ -181,6 +187,7 @@ async function initQuestionnaire() {
         refreshing = false;
       }
     }
+    showCompletion(applicant.completionMessage);
     showCheckIn(applicant.queueNumber, applicant.cancelled);
     checkIn.onclick = async () => {
       checkInRevision++;

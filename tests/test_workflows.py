@@ -76,6 +76,35 @@ class WorkflowTests(unittest.TestCase):
         return self.request('POST', '/api/import',
                             {'csv': csv, 'password': 'operations-test', **options}, self.admin_token)
 
+    def test_completion_message(self):
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0912345678,a@example.com\n')
+        token = self.request('POST', '/api/applicant', {'email': 'a@example.com', 'phone': '0912345678'})[1]['token']
+
+        def message(path='/api/applicant-session'):
+            return self.request('GET', path, token=token)[1]['completionMessage']
+
+        def finish(value):
+            return self.request('POST', '/api/applicant-status', {'applicant': 1, 'finished': value}, self.admin_token)[0]
+
+        self.assertIsNone(message())
+        self.assertEqual(finish(True), 409)
+        self.assertEqual(self.request('POST', '/api/applicant-check-in', {}, token)[0], 200)
+        self.assertEqual(finish(True), 200)
+        self.assertEqual(message(), server.DEFAULT_COMPLETION_MESSAGE)
+        self.assertTrue(self.request('GET', '/api/results', token=self.admin_token)[1]['applicants'][0]['finished'])
+        path = '/api/completion-message'
+        payload = {'message': '謝謝參與', 'password': 'wrong'}
+        self.assertEqual(self.request('POST', path, payload, self.admin_token)[0], 403)
+        self.assertEqual(message(), server.DEFAULT_COMPLETION_MESSAGE)
+        payload['password'] = 'operations-test'
+        self.assertEqual(self.request('POST', path, payload, token)[0], 401)
+        self.assertEqual(self.request('POST', path, payload, self.admin_token)[0], 200)
+        self.assertEqual(message('/api/applicant'), payload['message'])
+        self.assertEqual(message(), payload['message'])
+        self.assertEqual(finish(False), 200)
+        self.assertIsNone(message())
+
     def test_share_link_requires_staff_and_returns_only_the_selected_entry(self):
         endpoint = '/api/share-links'
         origin = 'http://192.0.2.10:8000'
@@ -119,12 +148,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(headers['Content-Type'], 'image/png')
         self.assertTrue(poster.startswith(b'\x89PNG'))
 
+    def test_staff_home_links_to_all_four_entries(self):
         for path in ('/home', '/home/'):
             status, html, _ = self.request('GET', path)
             self.assertEqual(status, 200)
             self.assertIn(b'href="/staff"', html)
             self.assertIn(b'href="/judge?stage=audition"', html)
-            self.assertNotIn(b'href="/applicant/', html)
+            self.assertIn(b'href="/judge?stage=interview"', html)
+            self.assertIn(b'href="/applicant/"', html)
 
     def test_import_previews_read_only_and_rejects_stale_confirmation(self):
         csv = '受試編號,姓名\n1,甲\n'

@@ -1588,6 +1588,7 @@ function applicantRosterPanel(applicants, onChange) {
         try {
           const { cancelled } = await api('applicant-status', adminKey, { applicant: person.id, cancelled: !person.cancelled }, eventId);
           person.cancelled = cancelled;
+          if (cancelled) person.finished = false;
           renderCards();
           onChange();
           notify(person.name + '已' + (person.cancelled ? '恢復面試' : '取消面試'));
@@ -1617,6 +1618,20 @@ function applicantRosterPanel(applicants, onChange) {
         checkIn.setAttribute('aria-label', person.name + ' · 協助報到');
       }
 
+      const finishAction = person.finished ? '撤銷面試結束' : '標記面試結束';
+      const finish = person.cancelled || person.queueNumber == null ? null : button(finishAction, async () => {
+        if (!confirm('確定為「' + person.name + '」' + finishAction + '？考生頁面將' +
+          (person.finished ? '隱藏' : '顯示') + '面試結束訊息。')) return;
+        finish.disabled = true;
+        try {
+          const result = await api('applicant-status', adminKey, { applicant: person.id, finished: !person.finished }, eventId);
+          person.finished = result.finished;
+          renderCards();
+        } catch (error) {
+          notify(error.message);
+          finish.disabled = false;
+        }
+      }, 'compact-button');
       const queueTag = person.cancelled
         ? element('span', { className: 'badge badge-danger' }, '已取消')
         : person.queueNumber != null
@@ -1629,7 +1644,9 @@ function applicantRosterPanel(applicants, onChange) {
             element('span', { className: 'admin-roster-num' }, '#' + number(person.id)),
             questionnaireLink(person.id, person.name)),
           queueTag),
-        element('div', { className: 'admin-roster-actions' }, checkIn, change));
+        element('div', { className: 'admin-roster-actions' }, checkIn,
+          person.finished ? element('span', { className: 'badge badge-success' }, '面試已結束') : null,
+          finish, change));
     }));
     if (!matches.length) list.append(element('p', { className: 'muted' }, '沒有符合條件的應試者。'));
   }
@@ -1879,7 +1896,20 @@ async function downloadReport() {
   } catch (error) { notify(error.message); }
 }
 
-function showResults({ judges, applicants, queues, judgeCount, interviewCount = 0,
+function completionSettings(message, eventId) {
+  const input = element('textarea', { required: true, rows: 4, maxLength: 1000, value: message });
+  const password = element('input', { type: 'password', required: true, autocomplete: 'off' });
+  return panel(element('h2', {}, '面試結束訊息'),
+    element('p', { className: 'muted' }, '儲存後，本場所有已標記面試結束的考生都會看到最新訊息。'),
+    formWith(async () => {
+      const saved = await api('completion-message', adminKey, { message: input.value, password: password.value }, eventId);
+      input.value = saved.message;
+      password.value = '';
+      notify('面試結束訊息已儲存');
+    }, label('統一訊息', input), label('招生操作密碼', password), submit('儲存訊息')));
+}
+
+function showResults({ completionMessage, judges, applicants, queues, judgeCount, interviewCount = 0,
   resultsUnlocked, admissions, admissionSecondVoices, questionnaireFields }, events, timerSection) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
@@ -2071,7 +2101,7 @@ function showResults({ judges, applicants, queues, judgeCount, interviewCount = 
     ['roster', '應試名單', applicantRosterPanel(applicants, () => {
       renderTable();
     }),
-      panel(importer), questionnaireSettings(questionnaireFields)],
+      completionSettings(completionMessage, events.activeEvent), panel(importer), questionnaireSettings(questionnaireFields)],
     ['judges', '考官管理',
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       panel(devices)],
