@@ -119,7 +119,8 @@ async function show() {
         const timers = staffTimers(events.activeEvent);
         showResults(result, events, timers.section);
         timers.sync(result.timers, sentAt);
-        watchResultsStatus(request, result.resultsUnlocked, events.activeEvent, timers.sync);
+        watchResultsStatus(request, result.resultsUnlocked, events.activeEvent, timers.sync,
+          JSON.stringify(result.passwordRequirements ?? {}));
       }
     } else {
       if (!judgeToken) return showJoin();
@@ -1385,7 +1386,7 @@ function staffTimers(eventId) {
   } };
 }
 
-function watchResultsStatus(request, unlocked, eventId, syncTimers) {
+function watchResultsStatus(request, unlocked, eventId, syncTimers, requirementsKey = null) {
   resultsStatusTimer = setTimeout(async () => {
     if (request !== viewRequest) return;
     const sentAt = performance.now();
@@ -1395,27 +1396,35 @@ function watchResultsStatus(request, unlocked, eventId, syncTimers) {
       if (status.resultsUnlocked !== unlocked) {
         return show();
       }
+      if (requirementsKey !== null && !dirty
+          && JSON.stringify(status.passwordRequirements ?? {}) !== requirementsKey) {
+        return show();
+      }
       syncTimers?.(status.timers, sentAt);
     } catch (error) {
       if (request !== viewRequest) return;
       if (error.status === 401 || error.status === 409) return show();
       syncTimers?.();
     }
-    watchResultsStatus(request, unlocked, eventId, syncTimers);
+    watchResultsStatus(request, unlocked, eventId, syncTimers, requirementsKey);
   }, 5000);
 }
 
-function resultsUnlockPanel(title, description) {
+function resultsUnlockPanel(title, description, requirePassword = true) {
   const finished = element('input', { type: 'checkbox', required: true });
-  const password = element('input', { type: 'password', required: true, autocomplete: 'off', placeholder: '請輸入招生操作密碼' });
+  const password = requirePassword
+    ? element('input', { type: 'password', required: true, autocomplete: 'off', placeholder: '請輸入團長密碼' })
+    : null;
   const card = panel(element('h2', {}, title + '已鎖定'),
     element('p', { className: 'muted' }, description),
     element('p', { className: 'muted' }, '解鎖後，本場所有工作人員都可查看評分總表、錄取結果與評分紀錄。'),
     formWith(async () => {
-      await api('results-unlock', adminKey, { finished: finished.checked, password: password.value });
+      const payload = { finished: finished.checked };
+      if (requirePassword) payload.password = password.value;
+      await api('results-unlock', adminKey, payload);
       await show();
     }, element('label', { className: 'confirmation' }, finished, '我確認本場測試已結束'),
-    label('招生操作密碼', password), submit('解鎖' + title)));
+    requirePassword ? label('團長密碼', password) : null, submit('解鎖' + title)));
   card.classList.add('unlock-panel');
   return card;
 }
@@ -1721,42 +1730,45 @@ function questionnaireSettings(fields) {
   return panel(element('details', {}, summary, form));
 }
 
-function eventManagement({ events, activeEvent }) {
+function eventManagement({ events, activeEvent }, passwordRequirements = {}) {
+  const requireActivate = passwordRequirements.event_activate !== false;
+  const requireCreate = passwordRequirements.event_create !== false;
+  const requireEdit = passwordRequirements.event_edit !== false;
   const select = element('select', {}, events.filter(event => !event.archived).map(event => option(event.id, event.name)));
   select.value = activeEvent;
-  const switchPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
+  const switchPassword = requireActivate ? element('input', { type: 'password', required: true, autocomplete: 'off' }) : null;
   const activate = formWith(async () => {
     const selected = events.find(event => event.id === select.value);
     if (!selected || selected.id === activeEvent) return;
     if (!confirm('要切換到「' + selected.name + '」嗎？報到、叫號與考官頁會切換到該場。')) return;
-    await api('events', adminKey, {
-      action: 'activate', event: selected.id, previous: activeEvent, password: switchPassword.value,
-    });
+    const payload = { action: 'activate', event: selected.id, previous: activeEvent };
+    if (requireActivate) payload.password = switchPassword.value;
+    await api('events', adminKey, payload);
     await show();
     notify('已切換至「' + selected.name + '」');
-  }, label('使用中的場次', select), label('招生操作密碼', switchPassword), submit('切換場次'));
+  }, label('使用中的場次', select), requireActivate ? label('團長密碼', switchPassword) : null, submit('切換場次'));
   const name = element('input', { required: true, maxLength: 80, autocomplete: 'off' });
-  const createPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
+  const createPassword = requireCreate ? element('input', { type: 'password', required: true, autocomplete: 'off' }) : null;
   const create = formWith(async () => {
-    const { event } = await api('events', adminKey, {
-      action: 'create', name: name.value.trim(), password: createPassword.value,
-    });
+    const payload = { action: 'create', name: name.value.trim() };
+    if (requireCreate) payload.password = createPassword.value;
+    const { event } = await api('events', adminKey, payload);
     await show();
     notify('已新增「' + event.name + '」');
-  }, label('場次名稱', name), label('招生操作密碼', createPassword), submit('新增場次'));
+  }, label('場次名稱', name), requireCreate ? label('團長密碼', createPassword) : null, submit('新增場次'));
   const editEvent = element('select', {}, events.map(event =>
     option(event.id, event.name + (event.archived ? '（已封存）' : ''))));
   editEvent.value = activeEvent;
   const rename = element('input', { required: true, maxLength: 80, autocomplete: 'off' });
-  const editPassword = element('input', { type: 'password', required: true, autocomplete: 'off' });
+  const editPassword = requireEdit ? element('input', { type: 'password', required: true, autocomplete: 'off' }) : null;
   const archive = button('封存', async () => {
-    if (!editPassword.reportValidity()) return;
+    if (requireEdit && !editPassword.reportValidity()) return;
     const selected = events.find(event => event.id === editEvent.value);
     archive.disabled = true;
     try {
-      await api('events', adminKey, {
-        action: selected.archived ? 'restore' : 'archive', event: selected.id, password: editPassword.value,
-      });
+      const payload = { action: selected.archived ? 'restore' : 'archive', event: selected.id };
+      if (requireEdit) payload.password = editPassword.value;
+      await api('events', adminKey, payload);
       await show();
       notify(selected.archived ? '已解除封存' : '已封存場次');
     } catch (error) {
@@ -1773,12 +1785,12 @@ function eventManagement({ events, activeEvent }) {
   editEvent.onchange = updateEditor;
   updateEditor();
   const edit = formWith(async () => {
-    await api('events', adminKey, {
-      action: 'rename', event: editEvent.value, name: rename.value.trim(), password: editPassword.value,
-    });
+    const payload = { action: 'rename', event: editEvent.value, name: rename.value.trim() };
+    if (requireEdit) payload.password = editPassword.value;
+    await api('events', adminKey, payload);
     await show();
     notify('已更新場次名稱');
-  }, label('場次', editEvent), label('名稱', rename), label('招生操作密碼', editPassword),
+  }, label('場次', editEvent), label('名稱', rename), requireEdit ? label('團長密碼', editPassword) : null,
   element('div', { className: 'row' }, submit('重新命名'), archive));
   return [panel(element('h2', {}, '切換場次'), activate),
     panel(element('h2', {}, '新增場次'), element('p', { className: 'muted' },
@@ -1930,21 +1942,23 @@ async function downloadReport() {
   } catch (error) { notify(error.message); }
 }
 
-function completionSettings(message, eventId) {
+function completionSettings(message, eventId, requirePassword = true) {
   const input = element('textarea', { required: true, rows: 4, maxLength: 1000, value: message });
-  const password = element('input', { type: 'password', required: true, autocomplete: 'off' });
+  const password = requirePassword ? element('input', { type: 'password', required: true, autocomplete: 'off' }) : null;
   return panel(element('h2', {}, '面試結束訊息'),
     element('p', { className: 'muted' }, '儲存後，本場所有已標記面試結束的考生都會看到最新訊息。'),
     formWith(async () => {
-      const saved = await api('completion-message', adminKey, { message: input.value, password: password.value }, eventId);
+      const payload = { message: input.value };
+      if (requirePassword) payload.password = password.value;
+      const saved = await api('completion-message', adminKey, payload, eventId);
       input.value = saved.message;
-      password.value = '';
+      if (password) password.value = '';
       notify('面試結束訊息已儲存');
-    }, label('統一訊息', input), label('招生操作密碼', password), submit('儲存訊息')));
+    }, label('統一訊息', input), requirePassword ? label('團長密碼', password) : null, submit('儲存訊息')));
 }
 
 function showResults({ completionMessage, judges, applicants, queues, judgeCount, interviewCount = 0,
-  resultsUnlocked, admissions, admissionSecondVoices, questionnaireFields }, events, timerSection) {
+  resultsUnlocked, admissions, admissionSecondVoices, questionnaireFields, passwordRequirements = {} }, events, timerSection) {
   applicants = applicants.map(person => ({ ...person, reviews: person.reviews ?? [] }));
   const auditionJudges = judges.filter(judge => judge.stage === 'audition');
   const registeredCount = auditionJudges.length;
@@ -2035,7 +2049,10 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
 
   const file = element('input', { type: 'file', accept: '.csv,text/csv', required: true });
   const eventId = config.event.id;
-  const importPassword = element('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const requireImportPassword = passwordRequirements.import !== false;
+  const importPassword = requireImportPassword
+    ? element('input', { type: 'password', required: true, autocomplete: 'current-password' })
+    : null;
   const preview = element('div', { className: 'stack', hidden: true });
   const applyImport = submit('套用匯入');
   const previewButton = submit('預覽名單');
@@ -2048,17 +2065,18 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
     previewButton.hidden = false;
   }
   file.onchange = clearPreview;
-  importPassword.oninput = clearPreview;
+  if (importPassword) importPassword.oninput = clearPreview;
   clearPreview();
   const importer = element('details', {},
     element('summary', {}, '匯入 Google 表單回覆'),
     element('p', { className: 'muted' }, '上傳 UTF-8 CSV，確認預覽後再套用。2027 報名表會依時間戳記與電子郵件配對，也可使用已有的受試編號。'),
     formWith(async () => {
       if (pendingImport) {
-        const payload = pendingImport;
+        const payload = { ...pendingImport };
+        if (requireImportPassword) payload.password = importPassword.value;
         applyImport.disabled = true;
         try {
-          const { count } = await api('import', adminKey, { ...payload, password: importPassword.value }, eventId);
+          const { count } = await api('import', adminKey, payload, eventId);
           await show();
           notify('已匯入 ' + count + ' 位應試者');
         } catch (error) {
@@ -2070,11 +2088,13 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
         return;
       }
       const selected = file.files[0];
-      const password = importPassword.value;
+      const password = requireImportPassword ? importPassword.value : '';
       if (selected.size > 4_000_000) throw new Error('請上傳小於 4 MB 的 CSV。');
       const csv = await selected.text();
-      const { entries, fingerprint, incompleteLogins = [], duplicateLogins = [] } = await api('import', adminKey, { csv, password, preview: true }, eventId);
-      if (file.files[0] !== selected || importPassword.value !== password) return;
+      const previewPayload = { csv, preview: true };
+      if (requireImportPassword) previewPayload.password = password;
+      const { entries, fingerprint, incompleteLogins = [], duplicateLogins = [] } = await api('import', adminKey, previewPayload, eventId);
+      if (file.files[0] !== selected || (requireImportPassword && importPassword.value !== password)) return;
       pendingImport = { csv, fingerprint };
       const actions = { new: '新增', updated: '更新', unchanged: '無變更' };
       const summary = Object.entries(actions).map(([key, title]) =>
@@ -2093,7 +2113,7 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
       preview.hidden = false;
       applyImport.hidden = false;
       previewButton.hidden = true;
-    }, label('CSV 檔案', file), label('招生操作密碼', importPassword), preview, previewButton, applyImport));
+    }, label('CSV 檔案', file), requireImportPassword ? label('團長密碼', importPassword) : null, preview, previewButton, applyImport));
 
 
   const { detail, downloadAll } = resultsUnlocked ? judgeReviewDetails(auditionJudges, applicants) : {};
@@ -2124,22 +2144,30 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
   const queueControl = queueControls(queues);
   const staffSharing = shareLinkPanel('/home', '工作人員與考官', 'staff-qr.png');
   const applicantSharing = shareLinkPanel('/applicant/', '面試者', 'applicant-qr.png');
+  const requireUnlockPassword = passwordRequirements.results_unlock !== false;
   const sections = adminSections([
     ['results', '評分總表', ...(resultsUnlocked ? [scorePanel, detail]
-      : [resultsUnlockPanel('評分總表', '本場測試結束後，輸入招生操作密碼即可查閱排名、明細及下載。')])],
+      : [resultsUnlockPanel('評分總表', requireUnlockPassword
+        ? '本場測試結束後，輸入團長密碼即可查閱排名、明細及下載。'
+        : '本場測試結束後，確認即可查閱排名、明細及下載。', requireUnlockPassword)])],
     ['admissions', '錄取結果', resultsUnlocked ? admissionsPanel(applicants, admissions, admissionSecondVoices) :
-      resultsUnlockPanel('錄取結果', '輸入招生操作密碼解鎖後，即可編輯與下載最終錄取名單。')],
+      resultsUnlockPanel('錄取結果', requireUnlockPassword
+        ? '輸入團長密碼解鎖後，即可編輯與下載最終錄取名單。'
+        : '解鎖後即可編輯與下載最終錄取名單。', requireUnlockPassword)],
     ['review-log', '評分紀錄', reviewLog ? reviewLog.section :
-      resultsUnlockPanel('評分紀錄', '本場測試結束後，輸入招生操作密碼即可查閱歷次送出的評分。')],
+      resultsUnlockPanel('評分紀錄', requireUnlockPassword
+        ? '本場測試結束後，輸入團長密碼即可查閱歷次送出的評分。'
+        : '本場測試結束後，確認即可查閱歷次送出的評分。', requireUnlockPassword)],
     ['queue', '現場叫號', queueControl.section, timerSection],
     ['roster', '應試名單', applicantRosterPanel(applicants, () => {
       renderTable();
     }),
-      completionSettings(completionMessage, events.activeEvent), panel(importer), questionnaireSettings(questionnaireFields)],
+      completionSettings(completionMessage, events.activeEvent, passwordRequirements.completion_message !== false),
+      panel(importer), questionnaireSettings(questionnaireFields)],
     ['judges', '考官管理',
       judgeSlotControls('audition', judgeCount), judgeSlotControls('interview', interviewCount),
       panel(devices)],
-    ['events', '場次管理', ...eventManagement(events)],
+    ['events', '場次管理', ...eventManagement(events, passwordRequirements)],
     ['share-staff', '工作人員連結', staffSharing.section],
     ['share-applicant', '面試者連結', applicantSharing.section],
   ], section => {

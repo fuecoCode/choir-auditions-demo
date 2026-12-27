@@ -38,6 +38,28 @@ LOGIN_ATTEMPTS_PER_IP = 15
 LOGIN_ATTEMPTS_TOTAL = 300
 APPLICANT_SESSION_SECONDS = 8 * 60 * 60
 ADMIN_SESSION_SECONDS = 8 * 60 * 60
+LEADER_SESSION_SECONDS = 8 * 60 * 60
+PASSWORD_OPERATIONS = (
+    ('results_unlock', '解鎖結果（評分總表、錄取結果、評分紀錄）'),
+    ('import', '匯入應試名單（預覽與套用 CSV）'),
+    ('completion_message', '修改面試結束訊息'),
+    ('event_activate', '切換場次'),
+    ('event_create', '新增場次'),
+    ('event_edit', '重新命名與封存場次'),
+)
+PASSWORD_OPERATION_KEYS = tuple(key for key, _ in PASSWORD_OPERATIONS)
+EVENT_ACTION_OPERATIONS = {
+    'activate': 'event_activate',
+    'create': 'event_create',
+    'rename': 'event_edit',
+    'archive': 'event_edit',
+    'restore': 'event_edit',
+}
+PASSWORD_ROLES = {
+    'leader': ('password_hash', '團長密碼'),
+    'admin': ('admin_password_hash', '工作人員密碼'),
+    'judge': ('judge_password_hash', '考官密碼'),
+}
 FIRST_EVENT = 'default'
 FIRST_EVENT_NAME = '預設場次'
 BASE_SCHEMA = 'choir_auditions'
@@ -45,6 +67,8 @@ ASSETS = {'/': ('recruitment.html', 'text/html'),
           '/audition-2027.png': ('audition-2027.png', 'image/png'),
           '/home': ('index.html', 'text/html'), '/home/': ('index.html', 'text/html'),
           '/staff': ('staff.html', 'text/html'),
+          '/leader': ('leader.html', 'text/html'), '/leader/': ('leader.html', 'text/html'),
+          '/leader.js': ('leader.js', 'text/javascript'),
           '/judge': ('judge.html', 'text/html'),
           '/app.js': ('app.js', 'text/javascript'),
           '/queue': ('queue.html', 'text/html'), '/queue.js': ('queue.js', 'text/javascript'),
@@ -153,6 +177,41 @@ def index_applicant_credential(db, number, answers):
 
 def secret_digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def hash_leader_password(password):
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 200_000).hex()
+    return f'pbkdf2_sha256${salt}${digest}'
+
+
+def verify_hashed_password(password, stored_hash):
+    if not isinstance(password, str) or not isinstance(stored_hash, str):
+        return False
+    parts = stored_hash.split('$')
+    if len(parts) != 3 or parts[0] != 'pbkdf2_sha256':
+        return False
+    _, salt, expected = parts
+    try:
+        digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 200_000).hex()
+    except ValueError:
+        return False
+    return hmac.compare_digest(digest, expected)
+
+
+def load_leader_settings(db):
+    row = db.execute(
+        'SELECT password_hash, admin_password_hash, judge_password_hash, requirements '
+        'FROM leader_settings WHERE singleton=1'
+    ).fetchone()
+    saved = json.loads(row['requirements']) if row and row['requirements'] else {}
+    requirements = {key: bool(saved.get(key, True)) for key in PASSWORD_OPERATION_KEYS}
+    return {
+        'password_hash': row['password_hash'] if row else None,
+        'admin_password_hash': row['admin_password_hash'] if row else None,
+        'judge_password_hash': row['judge_password_hash'] if row else None,
+        'requirements': requirements,
+    }
 
 
 def parse_roster(source, existing=(), removed=()):
@@ -720,6 +779,21 @@ def initialize_event_catalog(db):
                    (FIRST_EVENT, name))
     db.execute('INSERT INTO active_audition_event VALUES (1, ?) ON CONFLICT(singleton) DO NOTHING',
                (FIRST_EVENT,))
+    db.execute('CREATE TABLE IF NOT EXISTS leader_settings ('
+               'singleton INTEGER PRIMARY KEY CHECK(singleton = 1), '
+               "password_hash TEXT, admin_password_hash TEXT, judge_password_hash TEXT, "
+               "requirements TEXT NOT NULL DEFAULT '{}')")
+    if isinstance(db, PostgresConnection):
+        db.execute('ALTER TABLE leader_settings ADD COLUMN IF NOT EXISTS admin_password_hash TEXT')
+        db.execute('ALTER TABLE leader_settings ADD COLUMN IF NOT EXISTS judge_password_hash TEXT')
+    else:
+        leader_columns = {row['name'] for row in db.execute('PRAGMA table_info(leader_settings)')}
+        if 'admin_password_hash' not in leader_columns:
+            db.execute('ALTER TABLE leader_settings ADD COLUMN admin_password_hash TEXT')
+        if 'judge_password_hash' not in leader_columns:
+            db.execute('ALTER TABLE leader_settings ADD COLUMN judge_password_hash TEXT')
+    db.execute("INSERT INTO leader_settings (singleton, password_hash, requirements) VALUES (1, NULL, '{}') "
+               'ON CONFLICT(singleton) DO NOTHING')
 
 
 class EventDatabases:
@@ -731,6 +805,11 @@ class EventDatabases:
 
     def sqlite_event_path(self, event_id):
         return self.sqlite_path.with_name(f'{self.sqlite_path.name}.event-{event_id}.sqlite3')
+
+    @contextmanager
+    def catalog(self):
+        with closing(self.connect_catalog()) as db:
+            yield db
 
     @contextmanager
     def active(self):
@@ -858,6 +937,39 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.admin_session_lock:
             return self.server.admin_sessions.get(secret_digest(token), 0) > time.monotonic()
 
+    def valid_leader_session(self, token):
+        if not token.startswith('leader:'):
+            return False
+        with self.server.leader_session_lock:
+            return self.server.leader_sessions.get(secret_digest(token), 0) > time.monotonic()
+
+    @contextmanager
+    def catalog_db(self):
+        if hasattr(self.server.events, 'catalog'):
+            with self.server.events.catalog() as db:
+                yield db
+        else:
+            with self.server.events.active() as (db, _):
+                yield db
+
+    def leader_settings(self):
+        with self.catalog_db() as db:
+            db.execute('BEGIN')
+            return load_leader_settings(db)
+
+    def leader_settings_payload(self, settings):
+        requirements = settings['requirements']
+        custom_passwords = {
+            role: bool(settings[column]) for role, (column, _) in PASSWORD_ROLES.items()
+        }
+        return {
+            'hasCustomPassword': custom_passwords['leader'],
+            'customPasswords': custom_passwords,
+            'requirements': requirements,
+            'operations': [{'key': key, 'label': label, 'required': requirements[key]}
+                           for key, label in PASSWORD_OPERATIONS],
+        }
+
     def share_link(self, path):
         if path not in ('/home', '/applicant/'):
             raise RequestError('請選擇要分享的入口。')
@@ -916,12 +1028,40 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.valid_admin_session(token):
                     raise RequestError('請重新登入招生管理。', 401)
                 result = self.share_link(body.get('path'))
+            elif self.path == '/api/leader-access' and self.command == 'POST':
+                self.verify_leader_password(body.get('password'), status=401)
+                token = 'leader:' + secrets.token_urlsafe(32)
+                now = time.monotonic()
+                with self.server.leader_session_lock:
+                    sessions = self.server.leader_sessions
+                    for expired in [key for key, expiry in sessions.items() if expiry <= now]:
+                        del sessions[expired]
+                    sessions[secret_digest(token)] = now + LEADER_SESSION_SECONDS
+                result = {'token': token}
+            elif self.path == '/api/leader-logout' and self.command == 'POST':
+                token = self.headers.get('Authorization', '').removeprefix('Bearer ')
+                with self.server.leader_session_lock:
+                    self.server.leader_sessions.pop(secret_digest(token), None)
+                result = {'ok': True}
+            elif self.path in ('/api/leader-settings', '/api/leader-password', '/api/leader-requirements'):
+                token = self.headers.get('Authorization', '').removeprefix('Bearer ')
+                if not self.valid_leader_session(token):
+                    raise RequestError('請重新登入團長專區。', 401)
+                if self.path == '/api/leader-settings' and self.command == 'GET':
+                    result = self.leader_settings_payload(self.leader_settings())
+                elif self.path == '/api/leader-password' and self.command == 'POST':
+                    result = self.update_leader_password(token, body)
+                elif self.path == '/api/leader-requirements' and self.command == 'POST':
+                    result = self.update_leader_requirements(body)
+                else:
+                    raise RequestError('操作有誤。', 400)
             elif self.path == '/api/events':
                 token = self.headers.get('Authorization', '').removeprefix('Bearer ')
                 if not self.valid_admin_session(token):
                     raise RequestError('管理密碼有誤。', 401)
                 if self.command == 'POST':
-                    self.verify_operations_password(body.get('password'))
+                    operation = EVENT_ACTION_OPERATIONS.get(body.get('action'))
+                    self.verify_operations_password(body.get('password'), operation)
                 result = self.server.events.manage(self.command, body)
             else:
                 with self.server.events.active() as (db, self.event):
@@ -966,11 +1106,11 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN')
             return {**queue_status(db, public=True), 'event': self.event}
         if route == ('POST', '/api/staff-access'):
+            settings = self.leader_settings()
             with self.server.staff_limit.verify(self.client_address[0]):
                 password = body.get('password')
-                supplied = password.encode() if isinstance(password, str) else b''
-                admin = hmac.compare_digest(supplied, self.server.admin_key.encode())
-                judge = hmac.compare_digest(supplied, self.server.judge_password.encode())
+                admin = self.matches_password(password, 'admin', settings)
+                judge = self.matches_password(password, 'judge', settings)
                 if not (admin or judge):
                     raise RequestError('工作人員密碼有誤。', 401)
             result = {'admin': admin, 'judge': judge}
@@ -1035,11 +1175,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise RequestError('請選擇有效的考官編號。')
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 40:
                 raise RequestError('請填寫 1 至 40 字的考官姓名。')
+            settings = self.leader_settings()
             with self.server.staff_limit.verify(self.client_address[0]):
                 password = body.get('password')
-                if not isinstance(password, str) or not hmac.compare_digest(
-                    password.encode(), self.server.judge_password.encode()
-                ):
+                if not self.matches_password(password, 'judge', settings):
                     raise RequestError('面試官密碼有誤。', 401)
             judge_token = 'staff:' + secrets.token_urlsafe(32)
             try:
@@ -1086,7 +1225,7 @@ class Handler(BaseHTTPRequestHandler):
                     return judge_timer_status(db.execute('SELECT * FROM judge_timers WHERE stage=?',
                                                          (stage,)).fetchone(), time.time_ns() // 1_000_000)
             if route == ('POST', '/api/import'):
-                self.verify_operations_password(body.get('password'))
+                self.verify_operations_password(body.get('password'), 'import')
                 csv_text = body.get('csv')
                 if not isinstance(csv_text, str):
                     raise RequestError('請上傳 CSV 檔案。')
@@ -1126,7 +1265,8 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.results_lock:
                     unlocked = self.results_unlocked(db)
                     if route == ('GET', '/api/results-status'):
-                        return {'resultsUnlocked': unlocked, 'timers': staff_timer_status(db)}
+                        return {'resultsUnlocked': unlocked, 'timers': staff_timer_status(db),
+                                'passwordRequirements': self.leader_settings()['requirements']}
                     if route == ('GET', '/api/results'):
                         return self.results(db)
                     if route == ('POST', '/api/results'):
@@ -1139,7 +1279,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('BEGIN')
                 return queue_status(db)
             if route == ('POST', '/api/completion-message'):
-                self.verify_operations_password(body.get('password'))
+                self.verify_operations_password(body.get('password'), 'completion_message')
                 message = body.get('message')
                 if not isinstance(message, str) or not 1 <= len(message.strip()) <= 1000 or '\0' in message:
                     raise RequestError('請輸入 1 至 1000 字的面試結束訊息。')
@@ -1589,17 +1729,98 @@ class Handler(BaseHTTPRequestHandler):
             save_stage_queue(db, stage, current, progress)
             return queue_status(db)
 
-    def verify_operations_password(self, password):
+    def default_role_password(self, role):
+        if role == 'leader':
+            return self.server.results_password
+        if role == 'admin':
+            return self.server.admin_key
+        return self.server.judge_password
+
+    def matches_password(self, password, role, settings):
+        if not isinstance(password, str):
+            return False
+        column, _ = PASSWORD_ROLES[role]
+        stored_hash = settings[column]
+        if stored_hash:
+            return verify_hashed_password(password, stored_hash)
+        return hmac.compare_digest(password.encode(), self.default_role_password(role).encode())
+
+    def verify_leader_password(self, password, status=403):
+        settings = self.leader_settings()
         with self.server.results_limit.verify(self.client_address[0], '密碼驗證次數過多，請稍後再試。'):
-            if not isinstance(password, str) or not hmac.compare_digest(
-                password.encode(), self.server.results_password.encode()
-            ):
-                raise RequestError('招生操作密碼有誤。', 403)
+            if not self.matches_password(password, 'leader', settings):
+                raise RequestError('團長密碼有誤。', status)
+
+    def verify_operations_password(self, password, operation=None):
+        settings = self.leader_settings()
+        if operation is not None and not settings['requirements'].get(operation, True):
+            return
+        with self.server.results_limit.verify(self.client_address[0], '密碼驗證次數過多，請稍後再試。'):
+            if not self.matches_password(password, 'leader', settings):
+                raise RequestError('團長密碼有誤。', 403)
+
+    def update_leader_password(self, token, body):
+        self.verify_leader_password(body.get('currentPassword'))
+        target = body.get('target', 'leader')
+        if target not in PASSWORD_ROLES:
+            raise RequestError('請選擇要設定的密碼項目。')
+        column, title = PASSWORD_ROLES[target]
+        settings = self.leader_settings()
+        reset = body.get('reset') is True
+        if reset:
+            candidate = self.default_role_password(target)
+            new_hash = None
+        else:
+            candidate = body.get('newPassword')
+            if (not isinstance(candidate, str) or not 1 <= len(candidate) <= 128
+                    or not candidate.strip() or any(ord(char) < 32 for char in candidate)):
+                raise RequestError(f'新{title}須為 1 至 128 字的非空白字串。')
+            new_hash = hash_leader_password(candidate)
+        if target == 'leader':
+            if (self.matches_password(candidate, 'admin', settings)
+                    or self.matches_password(candidate, 'judge', settings)
+                    or (getattr(self.server, 'demo', False) and hmac.compare_digest(candidate.encode(), b'demo'))):
+                raise RequestError('團長密碼須與工作人員密碼及考官密碼不同。')
+        elif self.matches_password(candidate, 'leader', settings):
+            raise RequestError(f'{title}須與團長密碼不同。')
+        with self.catalog_db() as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute(f'UPDATE leader_settings SET {column}=? WHERE singleton=1', (new_hash,))
+            updated = load_leader_settings(db)
+        if target == 'leader':
+            keep = secret_digest(token)
+            with self.server.leader_session_lock:
+                self.server.leader_sessions = {k: v for k, v in self.server.leader_sessions.items() if k == keep}
+        elif target == 'admin':
+            with self.server.admin_session_lock:
+                self.server.admin_sessions.clear()
+        payload = self.leader_settings_payload(updated)
+        return {
+            'target': target,
+            'hasCustomPassword': payload['hasCustomPassword'],
+            'customPasswords': payload['customPasswords'],
+        }
+
+    def update_leader_requirements(self, body):
+        requirements = body.get('requirements')
+        if not isinstance(requirements, dict) or any(
+            key not in PASSWORD_OPERATION_KEYS or type(value) is not bool
+            for key, value in requirements.items()
+        ):
+            raise RequestError('請提供有效的項目密碼設定。')
+        with self.catalog_db() as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            current = load_leader_settings(db)['requirements']
+            updated = {key: requirements.get(key, current[key]) for key in PASSWORD_OPERATION_KEYS}
+            db.execute('UPDATE leader_settings SET requirements=? WHERE singleton=1',
+                       (json.dumps(updated, ensure_ascii=False),))
+            settings = load_leader_settings(db)
+        return self.leader_settings_payload(settings)
 
     def unlock_results(self, db, body):
         if body.get('finished') is not True:
             raise RequestError('請先確認本場測試已結束。')
-        self.verify_operations_password(body.get('password'))
+        self.verify_operations_password(body.get('password'), 'results_unlock')
         with self.server.results_lock, db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT INTO results_unlock VALUES (1) ON CONFLICT(singleton) DO NOTHING')
@@ -1687,7 +1908,8 @@ class Handler(BaseHTTPRequestHandler):
         result = {'completionMessage': completion_message(db), 'judges': judges, 'queues': queue_status(db), 'judgeCount': judge_count(db),
                   'timerSettings': {stage: timer['enabled'] for stage, timer in timers.items()}, 'timers': timers,
                   'questionnaireFields': questionnaire_fields(db, questionnaire_visibility(db)),
-                  'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked}
+                  'interviewCount': judge_count(db, 'interview'), 'resultsUnlocked': unlocked,
+                  'passwordRequirements': self.leader_settings()['requirements']}
         roster = applicant_roster(db)
         if not unlocked:
             return {**result, 'applicants': roster}
@@ -1738,7 +1960,7 @@ def main():
                                (admin_password, judge_password, results_password)):
         parser.error('Render 部署須設定 CHOIR_ADMIN_KEY、CHOIR_JUDGE_PASSWORD 與 CHOIR_RESULTS_PASSWORD。')
     if results_password and results_password in (admin_password, judge_password, 'demo' if args.demo else None):
-        parser.error('招生操作密碼須與管理密碼及考官密碼不同。')
+        parser.error('團長密碼須與管理密碼及考官密碼不同。')
     applicant_fields = None
     if args.applicant_fields:
         try:
@@ -1810,6 +2032,8 @@ def main():
         server.staff_limit = LoginAttemptLimit()
         server.admin_sessions = {}
         server.admin_session_lock = threading.Lock()
+        server.leader_sessions = {}
+        server.leader_session_lock = threading.Lock()
         server.results_limit = LoginAttemptLimit()
         server.results_lock = threading.Lock()
         server.results_password = results_password or ('demo-results' if args.demo else secrets.token_urlsafe(18))
@@ -1821,7 +2045,7 @@ def main():
         if not judge_password:
             print(f'面試官密碼：{server.judge_password}', flush=True)
         if not results_password:
-            print(f'招生操作密碼：{server.results_password}', flush=True)
+            print(f'團長密碼：{server.results_password}', flush=True)
         server.serve_forever()
 
 

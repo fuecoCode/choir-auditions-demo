@@ -31,7 +31,8 @@ class WorkflowTests(unittest.TestCase):
             results_limit=server.LoginAttemptLimit(), admin_key='admin-test',
             results_password='operations-test', applicant_fields=None,
             results_lock=threading.Lock(), admin_session_lock=threading.Lock(),
-            admin_sessions={}, staff_limit=server.LoginAttemptLimit(), judge_password='judge-test',
+            admin_sessions={}, leader_session_lock=threading.Lock(), leader_sessions={},
+            staff_limit=server.LoginAttemptLimit(), judge_password='judge-test',
         )
         status, result, _ = self.request('POST', '/api/staff-access', {'password': 'admin-test'})
         self.assertEqual(status, 200)
@@ -152,7 +153,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(path=path):
                 status, html, _ = self.request('GET', path)
                 self.assertEqual(status, 200)
-                for entry in (b'href="/home', b'href="/staff', b'href="/judge'):
+                for entry in (b'href="/home', b'href="/staff', b'href="/leader', b'href="/judge'):
                     self.assertNotIn(entry, html)
 
         _, recruitment, _ = self.request('GET', '/')
@@ -172,6 +173,7 @@ class WorkflowTests(unittest.TestCase):
             status, html, _ = self.request('GET', path)
             self.assertEqual(status, 200)
             self.assertIn(b'href="/staff"', html)
+            self.assertIn(b'href="/leader"', html)
             self.assertIn(b'href="/judge?stage=audition"', html)
             self.assertIn(b'href="/judge?stage=interview"', html)
             self.assertIn(b'href="/applicant/"', html)
@@ -461,6 +463,196 @@ class WorkflowTests(unittest.TestCase):
             message = server.postgres_startup_error(failure.exception)
             self.assertEqual(message, 'DATABASE_URL 格式無法解析')
             self.assertNotIn('super-secret', message)
+
+    def test_leader_page_password_change_reset_and_requirements(self):
+        for path in ('/leader', '/leader/', '/leader.js'):
+            self.assertEqual(self.request('GET', path)[0], 200)
+        self.assertEqual(self.request('GET', '/api/leader-settings')[0], 401)
+        self.assertEqual(self.request('POST', '/api/leader-access', {'password': 'wrong'})[0], 401)
+
+        status, login, _ = self.request('POST', '/api/leader-access', {'password': 'operations-test'})
+        self.assertEqual(status, 200)
+        leader_token = login['token']
+        other_token = self.request('POST', '/api/leader-access', {'password': 'operations-test'})[1]['token']
+
+        status, settings, _ = self.request('GET', '/api/leader-settings', token=leader_token)
+        self.assertEqual(status, 200)
+        self.assertFalse(settings['hasCustomPassword'])
+        self.assertTrue(all(settings['requirements'].values()))
+
+        # Disallow setting leader password equal to admin or judge password.
+        self.assertEqual(
+            self.request('POST', '/api/leader-password',
+                         {'currentPassword': 'operations-test', 'newPassword': 'admin-test'}, leader_token)[0],
+            400,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/leader-password',
+                         {'currentPassword': 'wrong', 'newPassword': 'leader-new-1'}, leader_token)[0],
+            403,
+        )
+
+        # Update leader password: keeps current session, revokes other sessions, replaces default password.
+        status, updated, _ = self.request(
+            'POST', '/api/leader-password',
+            {'currentPassword': 'operations-test', 'newPassword': 'leader-new-1'}, leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(updated['hasCustomPassword'])
+        self.assertEqual(self.request('GET', '/api/leader-settings', token=other_token)[0], 401)
+        self.assertEqual(self.request('GET', '/api/leader-settings', token=leader_token)[0], 200)
+        self.assertEqual(self.request('POST', '/api/leader-access', {'password': 'operations-test'})[0], 401)
+        self.assertEqual(self.request('POST', '/api/leader-access', {'password': 'leader-new-1'})[0], 200)
+        self.assertEqual(
+            self.request('POST', '/api/results-unlock',
+                         {'finished': True, 'password': 'operations-test'}, self.admin_token)[0],
+            403,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/results-unlock',
+                         {'finished': True, 'password': 'leader-new-1'}, self.admin_token)[0],
+            200,
+        )
+        self.assertEqual(self.request('POST', '/api/results-lock', {}, self.admin_token)[0], 200)
+
+        # Reset back to default password.
+        status, reset, _ = self.request(
+            'POST', '/api/leader-password',
+            {'currentPassword': 'leader-new-1', 'reset': True}, leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(reset['hasCustomPassword'])
+        self.assertEqual(self.request('POST', '/api/leader-access', {'password': 'operations-test'})[0], 200)
+
+        # Leader can also update and reset admin (staff) and judge passwords.
+        self.assertEqual(
+            self.request('POST', '/api/leader-password',
+                         {'target': 'admin', 'currentPassword': 'operations-test',
+                          'newPassword': 'operations-test'}, leader_token)[0],
+            400,
+        )
+        status, admin_updated, _ = self.request(
+            'POST', '/api/leader-password',
+            {'target': 'admin', 'currentPassword': 'operations-test', 'newPassword': 'admin-new-1'},
+            leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(admin_updated['customPasswords']['admin'])
+        # Previous admin session is revoked and old password no longer works.
+        self.assertEqual(self.request('GET', '/api/results', token=self.admin_token)[0], 401)
+        self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'admin-test'})[0], 401)
+        status, new_staff, _ = self.request('POST', '/api/staff-access', {'password': 'admin-new-1'})
+        self.assertEqual(status, 200)
+        self.assertTrue(new_staff['admin'])
+        self.admin_token = new_staff['token']
+
+        status, judge_updated, _ = self.request(
+            'POST', '/api/leader-password',
+            {'target': 'judge', 'currentPassword': 'operations-test', 'newPassword': 'judge-new-1'},
+            leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(judge_updated['customPasswords']['judge'])
+        self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'judge-test'})[0], 401)
+        self.assertEqual(
+            self.request('POST', '/api/join',
+                         {'stage': 'audition', 'id': 1, 'name': '考官1', 'password': 'judge-test'})[0],
+            401,
+        )
+        self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'judge-new-1'})[0], 200)
+        self.assertEqual(
+            self.request('POST', '/api/join',
+                         {'stage': 'audition', 'id': 1, 'name': '考官1', 'password': 'judge-new-1'})[0],
+            200,
+        )
+
+        # Reset admin and judge passwords back to defaults.
+        status, admin_reset, _ = self.request(
+            'POST', '/api/leader-password',
+            {'target': 'admin', 'currentPassword': 'operations-test', 'reset': True},
+            leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(admin_reset['customPasswords']['admin'])
+        status, restored_staff, _ = self.request('POST', '/api/staff-access', {'password': 'admin-test'})
+        self.assertEqual(status, 200)
+        self.admin_token = restored_staff['token']
+        status, judge_reset, _ = self.request(
+            'POST', '/api/leader-password',
+            {'target': 'judge', 'currentPassword': 'operations-test', 'reset': True},
+            leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(judge_reset['customPasswords']['judge'])
+        self.assertEqual(self.request('POST', '/api/staff-access', {'password': 'judge-test'})[0], 200)
+
+        # Toggle password requirements per operation.
+        events = server.EventDatabases(lambda: server.connect(self.path), self.path, 10, 3)
+        self.settings.events = events
+        status, req_result, _ = self.request(
+            'POST', '/api/leader-requirements',
+            {'requirements': {
+                'import': False,
+                'completion_message': False,
+                'results_unlock': False,
+                'event_create': False,
+                'event_activate': True,
+                'event_edit': False,
+            }},
+            leader_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(req_result['requirements']['import'])
+        self.assertTrue(req_result['requirements']['event_activate'])
+
+        # Staff results & status reflect updated requirements.
+        results_status = self.request('GET', '/api/results-status', token=self.admin_token)[1]
+        self.assertFalse(results_status['passwordRequirements']['import'])
+        self.assertTrue(results_status['passwordRequirements']['event_activate'])
+
+        # Operations with password disabled succeed without password.
+        csv = '受試編號,姓名\n1,甲\n'
+        status, plan, _ = self.request('POST', '/api/import', {'csv': csv, 'preview': True}, self.admin_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self.request('POST', '/api/import', {'csv': csv, 'fingerprint': plan['fingerprint']}, self.admin_token)[0],
+            200,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/completion-message', {'message': '無密碼更新'}, self.admin_token)[0],
+            200,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/results-unlock', {'finished': True}, self.admin_token)[0],
+            200,
+        )
+        status, created, _ = self.request(
+            'POST', '/api/events', {'action': 'create', 'name': '免密碼新場次'}, self.admin_token,
+        )
+        self.assertEqual(status, 200)
+        new_event_id = created['event']['id']
+        self.assertEqual(
+            self.request('POST', '/api/events',
+                         {'action': 'rename', 'event': new_event_id, 'name': '免密碼改名'}, self.admin_token)[0],
+            200,
+        )
+
+        # Operation with password enabled still requires leader password.
+        self.assertEqual(
+            self.request('POST', '/api/events',
+                         {'action': 'activate', 'event': new_event_id, 'previous': 'default'}, self.admin_token)[0],
+            403,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/events',
+                         {'action': 'activate', 'event': new_event_id, 'previous': 'default',
+                          'password': 'operations-test'}, self.admin_token)[0],
+            200,
+        )
+
+        # Logout revokes leader session.
+        self.assertEqual(self.request('POST', '/api/leader-logout', {}, leader_token)[0], 200)
+        self.assertEqual(self.request('GET', '/api/leader-settings', token=leader_token)[0], 401)
 
 
 if __name__ == '__main__':
