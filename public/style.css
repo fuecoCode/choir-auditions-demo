@@ -2319,6 +2319,31 @@ th {
   overflow-wrap: anywhere;
 }
 
+.admission-group {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.admission-group h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.admission-person {
+  gap: 0.15rem;
+}
+
+.print-report-frame {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .admission-editor td {
   vertical-align: top;
 }

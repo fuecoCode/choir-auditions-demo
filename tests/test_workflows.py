@@ -113,6 +113,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(finish(True), 200)
         self.assertEqual(message(), server.DEFAULT_COMPLETION_MESSAGE)
         self.assertTrue(self.request('GET', '/api/results', token=self.admin_token)[1]['applicants'][0]['finished'])
+        self.assertEqual(self.request('GET', '/api/results', token=self.admin_token)[1]['applicants'][0]['email'],
+                         'a@example.com')
         path = '/api/completion-message'
         payload = {'message': '謝謝參與', 'password': 'wrong'}
         self.assertEqual(self.request('POST', path, payload, self.admin_token)[0], 403)

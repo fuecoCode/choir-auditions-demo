@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync(__dirname + '/../public/app.js', 'utf8');
 const config = { event: { name: '春季甄選（示範資料）' }, items: ['音準', '音色', '音感', '視譜', '節奏感'], max: 10 };
 const number = id => String(id).padStart(2, '0');
-const [report, tableReport] = new Function('config', 'number', source.slice(source.indexOf('function scoresForResults('),
-  source.indexOf('async function downloadReport(')) + 'return [resultsReport, tableReport];')(config, number);
+const [report, tableReport, admissionsReport] = new Function('config', 'number', source.slice(source.indexOf('function scoresForResults('),
+  source.indexOf('async function downloadReport(')) + 'return [resultsReport, tableReport, admissionsReport];')(config, number);
 const judges = [1, 2].map(id => ({ id, stage: 'audition' }));
 const applicants = ['小禾', '阿澄', '小川', '若晴', '立安', '海棠'].map((name, i) => ({
   name, id: i + 1, goldenCount: i === 0 ? 1 : 0, supplement: '私人補充',
@@ -41,6 +41,23 @@ assert.doesNotMatch(filtered, /<script>|私人/);
 assert.match(filtered, /&lt;script&gt;/);
 assert.equal(filtered.match(/<tr><td>1<\/td>/g).length, 2);
 assert.match(filtered, /44[.]00/);
+
+const admissionHtml = admissionsReport(
+  [['01', '小禾', 'xiaohe@example.com', 'Tenor 2', 'Bass 1']],
+  [['02', '阿澄', 'acheng@example.com'], ['03', '<script>', '—']],
+);
+assert.match(admissionHtml, /錄取者/);
+assert.match(admissionHtml, /沒錄取者/);
+assert.match(admissionHtml, /xiaohe@example\.com/);
+assert.match(admissionHtml, /acheng@example\.com/);
+assert.match(admissionHtml, /&lt;script&gt;/);
+assert.doesNotMatch(admissionHtml, /<script>/);
+const emptyAdmittedHtml = admissionsReport([], [['01', '小禾', 'xiaohe@example.com']]);
+assert.match(emptyAdmittedHtml, /目前沒有錄取者/);
+const emptyUnadmittedHtml = admissionsReport([['01', '小禾', 'xiaohe@example.com', 'Tenor 2', '—']], []);
+assert.match(emptyUnadmittedHtml, /目前沒有沒錄取者/);
+assert.match(source, /function saveReportPdf\(/);
+assert.match(source, /\['CSV', 'HTML', 'PDF'\]/);
 
 const personalReport = new Function('config', 'number', source.slice(source.indexOf('function personalReport('),
   source.indexOf('function showRoster(')) + 'return personalReport;')({

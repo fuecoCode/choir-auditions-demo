@@ -658,10 +658,12 @@ def completion_message(db):
 
 def applicant_roster(db):
     rows = db.execute(
-        'SELECT a.id, a.name, c.number AS "queueNumber", '
+        'SELECT a.id, a.name, COALESCE(cred.email, \'\') AS email, c.number AS "queueNumber", '
         'EXISTS (SELECT 1 FROM finished_applicants WHERE applicant=a.id) AS finished, '
         'EXISTS (SELECT 1 FROM cancelled_applicants WHERE applicant=a.id) AS cancelled '
-        'FROM applicants a LEFT JOIN applicant_checkins c ON c.applicant=a.id ORDER BY a.id')
+        'FROM applicants a '
+        'LEFT JOIN applicant_credentials cred ON cred.applicant=a.id '
+        'LEFT JOIN applicant_checkins c ON c.applicant=a.id ORDER BY a.id')
     return [dict(row) | {'cancelled': bool(row['cancelled']), 'finished': bool(row['finished'])} for row in rows]
 
 
@@ -929,7 +931,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy',
-                         "default-src 'self'; img-src 'self' blob: data: https:; frame-ancestors 'none'; base-uri 'none'")
+                         "default-src 'self'; img-src 'self' blob: data: https:; "
+                         "style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; "
+                         "frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(content)
 

@@ -1286,18 +1286,18 @@ function shareLinkPanel(path, title, filename) {
   const save = button('下載 QR Code', () => {
     element('a', { href: code.src, download: filename }).click();
   });
-  const saveHtml = button('下載 QR Code（HTML）', () => {
-    const content = `<article style="text-align:center"><img style="width:320px;max-width:100%" alt="QR Code" src="${code.src}">
-      <p><a href="${url}">${escapeReport(url)}</a></p></article>`;
-    saveReport(title + '入口', reportPage(title + '入口', content));
-  });
-  save.disabled = saveHtml.disabled = true;
+  const shareHtml = () => reportPage(title + '入口',
+    `<article style="text-align:center"><img style="width:320px;max-width:100%" alt="QR Code" src="${code.src}">
+      <p><a href="${url}">${escapeReport(url)}</a></p></article>`);
+  const saveHtml = button('下載 QR Code（HTML）', () => saveReport(title + '入口', shareHtml()));
+  const savePdf = button('下載 QR Code（PDF）', () => saveReportPdf(title + '入口', shareHtml()));
+  save.disabled = saveHtml.disabled = savePdf.disabled = true;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const section = panel(element('h2', {}, title + '連結'),
     local ? element('p', { className: 'muted' },
       '目前使用本機網址。要分享給其他裝置，請先用它們可連線的伺服器網址開啟招生管理。') : null,
     element('div', { className: 'stack share-link-content' }, label('分享網址', input), code,
-      element('div', { className: 'row' }, copy, save, saveHtml), notice, retry));
+      element('div', { className: 'row' }, copy, save, saveHtml, savePdf), notice, retry));
   let loading = false;
   let loaded = false;
 
@@ -1322,7 +1322,7 @@ function shareLinkPanel(path, title, filename) {
       code.src = canvas.toDataURL('image/png');
       await code.decode();
       code.hidden = false;
-      save.disabled = saveHtml.disabled = false;
+      save.disabled = saveHtml.disabled = savePdf.disabled = false;
       loaded = true;
       retry.hidden = true;
       notice.textContent = '';
@@ -1536,21 +1536,46 @@ function reviewLogPanel(eventId) {
 }
 
 function admissionsPanel(applicants, admissions, admissionSecondVoices) {
-  const title = element('h2', {}, '最終錄取名單');
+  const title = element('h2', {}, '錄取結果');
   const updateRequired = '目前的伺服器版本尚未支援儲存錄取名單，請聯絡管理員更新部署。';
   if (admissions == null || admissionSecondVoices == null) {
     return panel(title, element('p', { role: 'status' }, updateRequired));
   }
   if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
-  const savedList = element('div', { ariaLive: 'polite' });
+  const savedList = element('div', { className: 'stack', ariaLive: 'polite' });
   function renderSaved() {
-    const rows = applicants.filter(person => Object.hasOwn(admissions, person.id))
-      .map(person => [number(person.id), person.name, admissions[person.id], admissionSecondVoices[person.id] ?? '—']);
-    const headers = ['報名編號', '稱呼', '第一順位', '第二順位'];
-    savedList.replaceChildren(...(rows.length ? [
-      dataTable(headers, rows, [], 'admission-table'),
-      element('div', { className: 'row metrics' }, reportButtons('最終錄取名單', headers, () => rows)),
-    ] : [element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。')]));
+    const admittedHeaders = ['報名編號', '稱呼', 'Email', '第一順位', '第二順位'];
+    const unadmittedHeaders = ['報名編號', '稱呼', 'Email'];
+    const admittedPeople = applicants.filter(person => Object.hasOwn(admissions, person.id));
+    const unadmittedPeople = applicants.filter(person => !Object.hasOwn(admissions, person.id));
+    const admittedRows = admittedPeople.map(person => [
+      number(person.id), person.name, person.email || '—', admissions[person.id], admissionSecondVoices[person.id] ?? '—',
+    ]);
+    const unadmittedRows = unadmittedPeople.map(person => [
+      number(person.id), person.name, person.email || '—',
+    ]);
+    const csvRows = [
+      ['錄取結果', '報名編號', '稱呼', 'Email', '第一順位', '第二順位'],
+      ...admittedPeople.map(person => [
+        '錄取', number(person.id), person.name, person.email || '', admissions[person.id], admissionSecondVoices[person.id] ?? '',
+      ]),
+      ...unadmittedPeople.map(person => [
+        '沒錄取', number(person.id), person.name, person.email || '', '', '',
+      ]),
+    ];
+    const exportBar = element('div', { className: 'row metrics' },
+      button('下載錄取結果（CSV）', () => download('錄取結果.csv', csvRows), 'compact-button ghost'),
+      button('下載錄取結果（HTML）', () => saveReport('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'),
+      button('下載錄取結果（PDF）', () => saveReportPdf('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'));
+    const admittedSection = element('section', { className: 'admission-group' },
+      element('h3', {}, '錄取者（' + admittedRows.length + ' 人）'),
+      admittedRows.length ? dataTable(admittedHeaders, admittedRows, [], 'admission-table')
+        : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'));
+    const unadmittedSection = element('section', { className: 'admission-group' },
+      element('h3', {}, '沒錄取者（' + unadmittedRows.length + ' 人）'),
+      unadmittedRows.length ? dataTable(unadmittedHeaders, unadmittedRows, [], 'admission-table')
+        : element('p', { className: 'muted' }, '目前沒有沒錄取者。'));
+    savedList.replaceChildren(exportBar, admittedSection, unadmittedSection);
   }
   renderSaved();
   const choices = applicants.map(person => {
@@ -1596,7 +1621,9 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
       renderSaved();
       notify('已儲存最終錄取名單');
     }, dataTable(['錄取', '應試者', '最終聲部'], choices.map(({ person, selected, voice, secondVoice }) =>
-      [selected, number(person.id) + ' · ' + person.name,
+      [selected, element('div', { className: 'stack admission-person' },
+        element('span', {}, number(person.id) + ' · ' + person.name),
+        person.email ? element('small', { className: 'muted' }, person.email) : null),
         element('div', { className: 'stack admission-voices' }, label('第一順位', voice), label('第二順位', secondVoice))]),
     [], 'admission-table admission-editor'),
     submit('儲存錄取名單')));
@@ -1882,7 +1909,7 @@ main{max-width:1160px;margin:auto;padding:4vw 3vw;overflow-wrap:anywhere}
 header{border-top:6px solid #15594f;padding:22px 0}header div,h3{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
 b,small,footer{font-size:13px}small,footer,.note{color:#536962}h1,h2,h3,p{margin:0}
 h1{font:700 clamp(28px,4vw,46px)/1.35 Georgia,serif;margin:16px 0 6px}
-aside{display:grid;grid-template-columns:repeat(4,1fr);background:#164e45;color:white;border-radius:12px;padding:20px 0}
+aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));background:#164e45;color:white;border-radius:12px;padding:20px 0}
 aside div{padding:0 2vw;border-left:1px solid #ffffff40}aside div:first-child{border:none}
 aside strong{display:block;font:32px Georgia,serif;color:#ffe3a5;margin-top:6px}
 h2{margin:32px 0 8px;font-size:21px}em{color:#926521;font:italic 22px Georgia;margin-right:10px}
@@ -1890,6 +1917,7 @@ h2{margin:32px 0 8px;font-size:21px}em{color:#926521;font:italic 22px Georgia;ma
 td,th{text-align:center;padding:12px 7px;border-bottom:1px solid #d6ded7;white-space:nowrap}
 th{background:#e1eae4;font-size:13px}.ranking td:nth-child(2),.ranking td:last-child{text-align:left;white-space:normal;min-width:100px}
 .records td:nth-child(2){white-space:normal;min-width:6em}
+.wrap-col-3 td:nth-child(3){white-space:normal;overflow-wrap:anywhere}
 a,strong,.score{color:#116356;font-weight:700}a{text-underline-offset:4px}i{display:block;height:3px;background:#ac7c29}
 article{background:white;margin:14px 0;padding:18px 24px;border-left:4px solid #246b5c}
 h3{font-size:19px}h3 small,td small{color:#956721}section{border-top:1px solid #d6ded7;margin-top:10px;padding-top:10px}
@@ -1919,26 +1947,90 @@ function tableReport(name, headers, rows) {
   return reportPage(name, `<p class="note">${privateNotes ? '私人紀錄，請妥善保管。' : ''}共 ${rows.length} 筆</p>${content}`);
 }
 
+function admissionsReport(admittedRows, unadmittedRows) {
+  const admittedHeaders = ['報名編號', '稱呼', 'Email', '第一順位', '第二順位'];
+  const unadmittedHeaders = ['報名編號', '稱呼', 'Email'];
+  const renderTable = (headers, rows, emptyText) => rows.length
+    ? `<div class="scroll"><table class="records wrap-col-3"><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
+      <tbody>${rows.map(row => '<tr>' + row.map(v => '<td>' + escapeReport(v) + '</td>').join('') + '</tr>').join('')}</tbody></table></div>`
+    : `<p class="note">${escapeReport(emptyText)}</p>`;
+  const total = admittedRows.length + unadmittedRows.length;
+  return reportPage('錄取結果', `<aside>${[['應試人數', total], ['錄取人數', admittedRows.length], ['沒錄取人數', unadmittedRows.length]]
+    .map(([label, value]) => `<div>${label}<strong>${value}</strong></div>`).join('')}</aside>
+<h2><em>01</em>錄取者</h2>
+<p class="note">共 ${admittedRows.length} 人</p>
+${renderTable(admittedHeaders, admittedRows, '目前沒有錄取者。')}
+<h2><em>02</em>沒錄取者</h2>
+<p class="note">共 ${unadmittedRows.length} 人</p>
+${renderTable(unadmittedHeaders, unadmittedRows, '目前沒有沒錄取者。')}`);
+}
+
+let activePrintFrame = null;
+
 function saveReport(name, html) {
   downloadBlob(config.event.name + '-' + name + '.html', new Blob([html], { type: 'text/html;charset=utf-8' }));
 }
 
+function saveReportPdf(name, html) {
+  activePrintFrame?.remove();
+  const frame = element('iframe', {
+    className: 'print-report-frame',
+    title: name,
+    ariaHidden: 'true',
+  });
+  activePrintFrame = frame;
+  const previousTitle = document.title;
+  const pdfTitle = config.event.name + '-' + name;
+  let cleaned = false;
+  let fallbackTimer = null;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (fallbackTimer != null) clearTimeout(fallbackTimer);
+    document.title = previousTitle;
+    if (activePrintFrame === frame) activePrintFrame = null;
+    frame.remove();
+  };
+  frame.onload = () => {
+    const win = frame.contentWindow;
+    if (!win) return cleanup();
+    document.title = pdfTitle;
+    win.addEventListener('afterprint', cleanup, { once: true });
+    window.addEventListener('afterprint', cleanup, { once: true });
+    fallbackTimer = setTimeout(cleanup, 60000);
+    setTimeout(() => {
+      if (cleaned) return;
+      try {
+        win.focus();
+        win.print();
+      } catch {
+        cleanup();
+        notify('瀏覽器無法開啟 PDF 列印視窗，請改用 HTML 下載後再列印為 PDF。');
+      }
+    }, 50);
+  };
+  frame.srcdoc = html;
+  document.body.append(frame);
+}
+
 function reportButtons(label, headers, getRows, name = label) {
-  return ['CSV', 'HTML'].map(format => button('下載' + label + '（' + format + '）', () => {
+  return ['CSV', 'HTML', 'PDF'].map(format => button('下載' + label + '（' + format + '）', () => {
     const rows = getRows();
     if (!rows.length) return notify('目前沒有可下載的資料。');
     if (format === 'CSV') download(name + '.csv', [headers, ...rows]);
-    else saveReport(name, tableReport(name, headers, rows));
+    else if (format === 'HTML') saveReport(name, tableReport(name, headers, rows));
+    else saveReportPdf(name, tableReport(name, headers, rows));
   }, 'compact-button ghost'));
 }
 
-async function downloadReport() {
+async function downloadReport(format = 'html') {
   try {
     const results = await api('results', adminKey);
     if (!results.resultsUnlocked) return notify('請先解鎖結果。');
     if (!results.applicants.length) return notify('目前沒有應試資料。');
     const html = resultsReport(results, currentScoreExclusions());
-    saveReport('試唱結果報表', html);
+    if (format === 'pdf') saveReportPdf('試唱結果報表', html);
+    else saveReport('試唱結果報表', html);
   } catch (error) { notify(error.message); }
 }
 
@@ -2182,7 +2274,8 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
     element('div', { className: 'range metrics' }, label('排序', order), label('評分進度', filter)),
     exclusionControls,
     table.controls, table.content, element('div', { className: 'row metrics' },
-      button('下載全場試唱報表（HTML）', downloadReport),
+      button('下載全場試唱報表（HTML）', () => downloadReport('html')),
+      button('下載全場試唱報表（PDF）', () => downloadReport('pdf'), 'ghost'),
       ...reportButtons('目前總表', headers, () => exportRows, '招生評分總表'),
       ...(downloadAll ?? [])),
     element('details', { className: 'score-chart-disclosure' }, element('summary', {}, '查看分數比較圖'),
