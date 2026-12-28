@@ -46,6 +46,8 @@ PASSWORD_OPERATIONS = (
     ('event_activate', '切換場次'),
     ('event_create', '新增場次'),
     ('event_edit', '重新命名與封存場次'),
+    ('judge_name', '修改考官姓名'),
+    ('judge_remove', '移除考官（含成績與紀錄）'),
 )
 PASSWORD_OPERATION_KEYS = tuple(key for key, _ in PASSWORD_OPERATIONS)
 EVENT_ACTION_OPERATIONS = {
@@ -1197,7 +1199,7 @@ class Handler(BaseHTTPRequestHandler):
             return {'token': judge_token}
         questionnaire = re.fullmatch(r'/api/staff-questionnaire/([1-9][0-9]{0,8})(/photo)?', self.path)
         review_log_path = re.fullmatch(r'/api/review-log(?:\?before=([1-9][0-9]{0,15}))?', self.path)
-        if questionnaire or review_log_path or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/queue',
+        if questionnaire or review_log_path or self.path in ('/api/results', '/api/results-status', '/api/results-unlock', '/api/results-lock', '/api/import', '/api/release', '/api/judge-name', '/api/judge-remove', '/api/queue',
                          '/api/judge-slots', '/api/questionnaire-fields', '/api/judge-timer-settings',
                          '/api/completion-message', '/api/applicant-status', '/api/staff-check-in', '/api/queue-control', '/api/judge-timer'):
             if not self.valid_admin_session(token):
@@ -1246,6 +1248,48 @@ class Handler(BaseHTTPRequestHandler):
                     if not existing:
                         raise RequestError('這個考官編號尚未使用。', 404)
                     db.execute('UPDATE judges SET token=? WHERE id=?', ('released:' + secrets.token_urlsafe(32), number))
+                return {'ok': True}
+            if route == ('POST', '/api/judge-name'):
+                self.verify_operations_password(body.get('password'), 'judge_name')
+                number = body.get('id')
+                stage = body.get('stage', 'audition')
+                name = body.get('name')
+                if type(number) is not int or not 1 <= number <= 99 or stage not in tuple(JUDGE_OFFSETS):
+                    raise RequestError('考官編號有誤。')
+                if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 40
+                        or any(ord(char) < 32 for char in name)):
+                    raise RequestError('請填寫 1 至 40 字的考官姓名。')
+                cleaned = name.strip()
+                judge_id = number + JUDGE_OFFSETS[stage]
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    existing = db.execute('SELECT 1 FROM judges WHERE id=?', (judge_id,)).fetchone()
+                    if not existing:
+                        raise RequestError('這個考官編號尚未使用。', 404)
+                    db.execute('UPDATE judges SET name=? WHERE id=?', (cleaned, judge_id))
+                    db.execute('UPDATE review_log SET judge_name=? WHERE judge=?', (cleaned, judge_id))
+                    db.execute('UPDATE interview_log SET judge_name=? WHERE judge=?', (cleaned, judge_id))
+                return {'ok': True, 'name': cleaned}
+            if route == ('POST', '/api/judge-remove'):
+                self.verify_operations_password(body.get('password'), 'judge_remove')
+                number = body.get('id')
+                stage = body.get('stage', 'audition')
+                if type(number) is not int or not 1 <= number <= 99 or stage not in tuple(JUDGE_OFFSETS):
+                    raise RequestError('考官編號有誤。')
+                judge_id = number + JUDGE_OFFSETS[stage]
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    existing = db.execute('SELECT name FROM judges WHERE id=?', (judge_id,)).fetchone()
+                    if not existing:
+                        raise RequestError('這個考官編號尚未使用。', 404)
+                    db.execute('DELETE FROM golden_choices WHERE judge=?', (judge_id,))
+                    db.execute('DELETE FROM golden_votes WHERE judge=?', (judge_id,))
+                    db.execute('DELETE FROM reviews WHERE judge=?', (judge_id,))
+                    db.execute('DELETE FROM review_log WHERE judge=?', (judge_id,))
+                    db.execute('DELETE FROM interview_notes WHERE judge=?', (judge_id,))
+                    db.execute('DELETE FROM interview_log WHERE judge=?', (judge_id,))
+                    db.execute('UPDATE judge_timers SET owner_judge=NULL WHERE owner_judge=?', (judge_id,))
+                    db.execute('DELETE FROM judges WHERE id=?', (judge_id,))
                 return {'ok': True}
             if route == ('POST', '/api/results-unlock'):
                 return self.unlock_results(db, body)

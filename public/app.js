@@ -2117,15 +2117,63 @@ function showResults({ completionMessage, judges, applicants, queues, judgeCount
 
 
   const { detail, downloadAll } = resultsUnlocked ? judgeReviewDetails(auditionJudges, applicants) : {};
-  const devices = element('details', {}, element('summary', {}, '考官裝置'),
-    element('p', { className: 'muted' }, '釋放裝置後，考官可用原類型、編號與姓名重新登記，既有紀錄會保留。'),
-    judges.length ? judges.map(judge => element('div', { className: 'device-row' },
-      element('span', {}, judgeLabel(judge)),
-      judge.released ? element('span', { className: 'badge badge-neutral' }, '可重新登記') : button('釋放裝置', async () => {
-        if (!confirm('要釋放 ' + judge.name + ' 的裝置嗎？')) return;
-        try { await api('release', adminKey, { stage: judge.stage, id: judge.id }); await show(); }
-        catch (error) { notify(error.message); }
-      }, 'compact-button'))) : element('p', { className: 'muted' }, '目前尚未有考官登記。'));
+  const requireJudgeNamePassword = passwordRequirements.judge_name !== false;
+  const requireJudgeRemovePassword = passwordRequirements.judge_remove !== false;
+  const devices = element('details', { open: true }, element('summary', {}, '考官裝置與管理'),
+    element('p', { className: 'muted' }, '可修改考官姓名、釋放裝置（保留既有紀錄）或移除考官（一併永久刪除該考官的所有成績、Golden 與紀錄）。'),
+    judges.length ? judges.map(judge => {
+      const actionBox = element('div', { hidden: true });
+      function openRename() {
+        const nameInput = element('input', { value: judge.name, required: true, maxLength: 40, autocomplete: 'off' });
+        const pwInput = requireJudgeNamePassword
+          ? element('input', { type: 'password', required: true, autocomplete: 'off', placeholder: '請輸入團長密碼' })
+          : null;
+        actionBox.replaceChildren(formWith(async () => {
+          const payload = { stage: judge.stage, id: judge.id, name: nameInput.value.trim() };
+          if (requireJudgeNamePassword) payload.password = pwInput.value;
+          const saved = await api('judge-name', adminKey, payload);
+          await show();
+          notify('已更新考官姓名為「' + saved.name + '」');
+        }, label('新姓名', nameInput),
+        requireJudgeNamePassword ? label('團長密碼', pwInput) : null,
+        element('div', { className: 'row' },
+          submit('儲存姓名'),
+          button('取消', () => { actionBox.hidden = true; actionBox.replaceChildren(); }, 'ghost'))));
+        actionBox.hidden = false;
+        nameInput.focus();
+      }
+      function openRemove() {
+        const pwInput = requireJudgeRemovePassword
+          ? element('input', { type: 'password', required: true, autocomplete: 'off', placeholder: '請輸入團長密碼' })
+          : null;
+        actionBox.replaceChildren(formWith(async () => {
+          if (!confirm('確定要移除 ' + judgeLabel(judge) + ' 嗎？這會一併永久刪除該考官的所有成績、Golden 票與面談／評分紀錄，無法復原。')) return;
+          const payload = { stage: judge.stage, id: judge.id };
+          if (requireJudgeRemovePassword) payload.password = pwInput.value;
+          await api('judge-remove', adminKey, payload);
+          await show();
+          notify('已移除 ' + judgeLabel(judge) + ' 及其成績紀錄');
+        }, element('p', { className: 'muted' }, '移除後會永久刪除 ' + judgeLabel(judge) + ' 的所有成績、Golden 票與紀錄。'),
+        requireJudgeRemovePassword ? label('團長密碼', pwInput) : null,
+        element('div', { className: 'row' },
+          submit('確認移除'),
+          button('取消', () => { actionBox.hidden = true; actionBox.replaceChildren(); }, 'ghost'))));
+        actionBox.hidden = false;
+        (pwInput ?? actionBox.querySelector('button')).focus();
+      }
+      return element('div', { className: 'stack' },
+        element('div', { className: 'device-row' },
+          element('span', {}, judgeLabel(judge)),
+          element('div', { className: 'row' },
+            button('修改姓名', openRename, 'compact-button ghost'),
+            judge.released ? element('span', { className: 'badge badge-neutral' }, '可重新登記') : button('釋放裝置', async () => {
+              if (!confirm('要釋放 ' + judge.name + ' 的裝置嗎？')) return;
+              try { await api('release', adminKey, { stage: judge.stage, id: judge.id }); await show(); }
+              catch (error) { notify(error.message); }
+            }, 'compact-button'),
+            button('移除考官', openRemove, 'compact-button ghost'))),
+        actionBox);
+    }) : element('p', { className: 'muted' }, '目前尚未有考官登記。'));
 
   const scorePanel = panel(element('h2', {}, '評分總表'),
     element('details', { className: 'help-disclosure' },

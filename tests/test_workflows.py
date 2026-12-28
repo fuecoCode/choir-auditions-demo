@@ -654,6 +654,129 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/leader-logout', {}, leader_token)[0], 200)
         self.assertEqual(self.request('GET', '/api/leader-settings', token=leader_token)[0], 401)
 
+    def test_staff_can_rename_judge_and_sync_logs(self):
+        self.settings.score_max = 10
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,甲\n')
+        self.assertEqual(self.request('POST', '/api/judge-slots', {'stage': 'interview', 'count': 1}, self.admin_token)[0], 200)
+        audition_token = self.request(
+            'POST', '/api/join', {'stage': 'audition', 'id': 1, 'name': '舊試唱名', 'password': 'judge-test'}
+        )[1]['token']
+        interview_token = self.request(
+            'POST', '/api/join', {'stage': 'interview', 'id': 1, 'name': '舊面談名', 'password': 'judge-test'}
+        )[1]['token']
+        self.assertEqual(
+            self.request('POST', '/api/review', {
+                'applicant': 1, 'scores': [8] * len(server.ITEMS), 'notes': ['C3', 'C5', '', '', '總評', ''],
+            }, audition_token)[0],
+            200,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/interview-note', {'applicant': 1, 'note': '面談紀錄'}, interview_token)[0],
+            200,
+        )
+
+        # Validation & auth checks (leader password required by default).
+        self.assertEqual(self.request('POST', '/api/judge-name', {'stage': 'audition', 'id': 1, 'name': '新名'})[0], 401)
+        self.assertEqual(self.request('POST', '/api/judge-name', {'stage': 'audition', 'id': 1, 'name': '新名'}, self.admin_token)[0], 403)
+        self.assertEqual(self.request('POST', '/api/judge-name', {'stage': 'audition', 'id': 1, 'name': '   ', 'password': 'operations-test'}, self.admin_token)[0], 400)
+        self.assertEqual(self.request('POST', '/api/judge-name', {'stage': 'audition', 'id': 2, 'name': '新名', 'password': 'operations-test'}, self.admin_token)[0], 404)
+
+        # Rename both judges with leader password.
+        status, res, _ = self.request(
+            'POST', '/api/judge-name',
+            {'stage': 'audition', 'id': 1, 'name': '  新試唱名  ', 'password': 'operations-test'}, self.admin_token,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(res['name'], '新試唱名')
+        # Leader can disable judge_name password requirement.
+        leader_token = self.request('POST', '/api/leader-access', {'password': 'operations-test'})[1]['token']
+        self.assertEqual(
+            self.request('POST', '/api/leader-requirements', {'requirements': {'judge_name': False}}, leader_token)[0],
+            200,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/judge-name', {'stage': 'interview', 'id': 1, 'name': '新面談名'}, self.admin_token)[0],
+            200,
+        )
+
+        # Active judge token still works and shows new name; review_log and interview_log are updated.
+        self.assertEqual(self.request('GET', '/api/roster', token=audition_token)[1]['judge']['name'], '新試唱名')
+        self.assertEqual(self.request('POST', '/api/results-unlock', {'finished': True, 'password': 'operations-test'}, self.admin_token)[0], 200)
+        log = self.request('GET', '/api/review-log', token=self.admin_token)[1]
+        self.assertEqual(log['entries'][0]['judgeName'], '新試唱名')
+        with self.active() as (db, _):
+            row = db.execute('SELECT judge_name FROM interview_log').fetchone()
+            self.assertEqual(row['judge_name'], '新面談名')
+
+        # After releasing, re-registration requires the updated name.
+        self.assertEqual(self.request('POST', '/api/release', {'stage': 'audition', 'id': 1}, self.admin_token)[0], 200)
+        self.assertEqual(
+            self.request('POST', '/api/join', {'stage': 'audition', 'id': 1, 'name': '舊試唱名', 'password': 'judge-test'})[0],
+            409,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/join', {'stage': 'audition', 'id': 1, 'name': '新試唱名', 'password': 'judge-test'})[0],
+            200,
+        )
+
+    def test_staff_can_remove_judge_and_all_records(self):
+        self.settings.score_max = 10
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名\n1,甲\n')
+        self.assertEqual(self.request('POST', '/api/judge-slots', {'stage': 'interview', 'count': 1}, self.admin_token)[0], 200)
+        audition_token = self.request(
+            'POST', '/api/join', {'stage': 'audition', 'id': 1, 'name': '試唱甲', 'password': 'judge-test'}
+        )[1]['token']
+        interview_token = self.request(
+            'POST', '/api/join', {'stage': 'interview', 'id': 1, 'name': '面談甲', 'password': 'judge-test'}
+        )[1]['token']
+        self.assertEqual(
+            self.request('POST', '/api/review', {
+                'applicant': 1, 'scores': [9] * len(server.ITEMS),
+                'notes': ['C3', 'C5', '', '', '總評', ''], 'golden': True,
+            }, audition_token)[0],
+            200,
+        )
+        self.assertEqual(
+            self.request('POST', '/api/interview-note', {'applicant': 1, 'note': '面談紀錄'}, interview_token)[0],
+            200,
+        )
+        with self.active() as (db, _):
+            with db:
+                db.execute("UPDATE judge_timers SET owner_judge=1 WHERE stage='audition'")
+
+        self.assertEqual(self.request('POST', '/api/judge-remove', {'stage': 'audition', 'id': 1})[0], 401)
+        self.assertEqual(self.request('POST', '/api/judge-remove', {'stage': 'audition', 'id': 1}, self.admin_token)[0], 403)
+        self.assertEqual(self.request('POST', '/api/judge-remove', {'stage': 'audition', 'id': 2, 'password': 'operations-test'}, self.admin_token)[0], 404)
+        self.assertEqual(self.request('POST', '/api/judge-remove', {'stage': 'audition', 'id': 1, 'password': 'operations-test'}, self.admin_token)[0], 200)
+        leader_token = self.request('POST', '/api/leader-access', {'password': 'operations-test'})[1]['token']
+        self.assertEqual(
+            self.request('POST', '/api/leader-requirements', {'requirements': {'judge_remove': False}}, leader_token)[0],
+            200,
+        )
+        self.assertEqual(self.request('POST', '/api/judge-remove', {'stage': 'interview', 'id': 1}, self.admin_token)[0], 200)
+
+        # Removed judge tokens are invalidated and all scores/golden/logs/notes are deleted.
+        self.assertEqual(self.request('GET', '/api/roster', token=audition_token)[0], 401)
+        self.assertEqual(self.request('GET', '/api/roster', token=interview_token)[0], 401)
+        self.assertEqual(self.request('POST', '/api/results-unlock', {'finished': True, 'password': 'operations-test'}, self.admin_token)[0], 200)
+        results = self.request('GET', '/api/results', token=self.admin_token)[1]
+        self.assertEqual(results['judges'], [])
+        self.assertEqual(results['applicants'][0]['reviews'], [])
+        self.assertEqual(results['applicants'][0]['goldenCount'], 0)
+        self.assertEqual(self.request('GET', '/api/review-log', token=self.admin_token)[1]['entries'], [])
+        with self.active() as (db, _):
+            self.assertEqual(db.execute('SELECT COUNT(*) AS c FROM interview_notes').fetchone()['c'], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) AS c FROM interview_log').fetchone()['c'], 0)
+            self.assertIsNone(db.execute("SELECT owner_judge FROM judge_timers WHERE stage='audition'").fetchone()['owner_judge'])
+
+        # The freed slot can be registered by a brand-new judge name.
+        self.assertEqual(
+            self.request('POST', '/api/join', {'stage': 'audition', 'id': 1, 'name': '全新考官', 'password': 'judge-test'})[0],
+            200,
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
