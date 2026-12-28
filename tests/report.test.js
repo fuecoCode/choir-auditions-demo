@@ -43,13 +43,13 @@ assert.equal(filtered.match(/<tr><td>1<\/td>/g).length, 2);
 assert.match(filtered, /44[.]00/);
 
 const admissionHtml = admissionsReport(
-  [['01', '小禾', 'xiaohe@example.com', 'Tenor 2', 'Bass 1']],
+  [['01', '小禾', 'xiaohe@example.com', 'Tenor 2', 'Bass 1'], ['04', '若晴', 'ruoqing@example.com', 'Soprano 1', '—']],
   [['02', '阿澄', 'acheng@example.com'], ['03', '<script>', '—']],
 );
 assert.match(admissionHtml, /錄取者/);
 assert.match(admissionHtml, /沒錄取者/);
-assert.match(admissionHtml, /xiaohe@example\.com/);
-assert.match(admissionHtml, /acheng@example\.com/);
+assert.match(admissionHtml, /xiaohe@example\.com, ruoqing@example\.com/);
+assert.match(admissionHtml, /<code>acheng@example\.com<\/code>/);
 assert.match(admissionHtml, /&lt;script&gt;/);
 assert.doesNotMatch(admissionHtml, /<script>/);
 const emptyAdmittedHtml = admissionsReport([], [['01', '小禾', 'xiaohe@example.com']]);
@@ -78,3 +78,23 @@ assert.equal(personal.rows[1][personal.headers.indexOf('合計')], '');
 roster[0].review = { note: '面談內容測試', updated: '2026-12-23 01:03:00' };
 assert.deepEqual(personalReport({ ...owner, stage: 'interview' }, roster).rows,
   [[config.event.name, '01', '小禾', '01', '考官甲', '面談內容測試', roster[0].review.updated]]);
+
+const [STAFF_CLEFS, parseStaffPitch, formatStaffPitch] = new Function(
+  source.slice(source.indexOf('const STAFF_LETTERS ='), source.indexOf('const voiceKey =')) +
+  'return [STAFF_CLEFS, parseStaffPitch, formatStaffPitch];',
+)();
+assert.equal(formatStaffPitch(STAFF_CLEFS.bass.bottomLine), 'G2');
+assert.equal(formatStaffPitch(STAFF_CLEFS.bass.middleLine), 'D3');
+assert.equal(formatStaffPitch(STAFF_CLEFS.bass.topLine), 'A3');
+assert.equal(formatStaffPitch(STAFF_CLEFS.treble.bottomLine), 'E4');
+assert.equal(formatStaffPitch(STAFF_CLEFS.treble.middleLine), 'B4');
+assert.equal(formatStaffPitch(STAFF_CLEFS.treble.topLine), 'F5');
+assert.deepEqual(parseStaffPitch('C4'), { step: 28, accidental: '' });
+assert.deepEqual(parseStaffPitch('f♯3'), { step: 24, accidental: '#' });
+assert.deepEqual(parseStaffPitch('D♭5'), { step: 36, accidental: 'b' });
+assert.equal(parseStaffPitch('B0'), null);
+assert.equal(parseStaffPitch('C2 (氣音)'), null);
+assert.equal(formatStaffPitch(24, '#', false), 'F#3');
+assert.equal(formatStaffPitch(24, '#', true), 'F♯3');
+assert.equal(formatStaffPitch(36, 'b', false), 'Db5');
+assert.equal(formatStaffPitch(36, 'b', true), 'D♭5');

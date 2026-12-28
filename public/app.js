@@ -712,42 +712,494 @@ function showRoster({ judge, applicants }) {
     list);
 }
 
-const pitchOptions = Array.from({ length: 49 }, (_, i) => {
-  const pitch = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][i % 12];
-  return pitch + (2 + Math.floor(i / 12));
-});
+const STAFF_LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const STAFF_CLEFS = {
+  bass: {
+    label: '低音譜',
+    ariaLabel: '低音譜記號',
+    bottomLine: 18, // G2
+    topLine: 26,    // A3
+    middleLine: 22, // D3
+    minStep: 12,    // A1
+    maxStep: 32,    // G4
+  },
+  treble: {
+    label: '高音譜',
+    ariaLabel: '高音譜記號',
+    bottomLine: 30, // E4
+    topLine: 38,    // F5
+    middleLine: 34, // B4
+    minStep: 24,    // F3
+    maxStep: 44,    // E6
+  },
+};
+const STAFF_MIN_STEP = STAFF_CLEFS.bass.minStep;
+const STAFF_MAX_STEP = STAFF_CLEFS.treble.maxStep;
+const STAFF_VIEWBOX = { width: 240, height: 164, centerY: 82, stepDy: 6.5, noteX: 142 };
+
+function svgElement(tag, attrs = {}, ...children) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value != null) node.setAttribute(key, String(value));
+  }
+  for (const child of children.flat()) {
+    if (child != null) node.append(child);
+  }
+  return node;
+}
+
+function stepToNote(step) {
+  const octave = Math.floor(step / 7);
+  const letter = STAFF_LETTERS[((step % 7) + 7) % 7];
+  return { letter, octave };
+}
+
+function formatStaffPitch(step, accidental = '', pretty = false) {
+  if (step == null) return '';
+  const { letter, octave } = stepToNote(step);
+  const mark = pretty
+    ? (accidental === '#' ? '♯' : accidental === 'b' ? '♭' : '')
+    : (accidental === '#' || accidental === 'b' ? accidental : '');
+  return letter + mark + octave;
+}
+
+function parseStaffPitch(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const match = text.match(/^([A-Ga-g])([#♯b♭]?)(-?\d)$/);
+  if (!match) return null;
+  const letter = match[1].toUpperCase();
+  const accidental = match[2] === '#' || match[2] === '♯' ? '#' : match[2] === 'b' || match[2] === '♭' ? 'b' : '';
+  const octave = Number(match[3]);
+  const step = octave * 7 + STAFF_LETTERS.indexOf(letter);
+  if (step < STAFF_MIN_STEP || step > STAFF_MAX_STEP) return null;
+  return { step, accidental };
+}
 
 const voiceKey = voice => voice.replace(/\s+/g, '').toLowerCase();
 
-function pitchField(title, saved) {
-  const select = element('select', {}, option('', '未填寫'),
-    pitchOptions.map(pitch => option(pitch, pitch)), option('custom', '自訂'));
-  const custom = element('input', { maxLength: 1000, placeholder: '例如 B1 或 D♭3' });
-  const customLabel = label('自訂' + title, custom);
-  const existingPitch = saved.replace('♯', '#').toUpperCase();
-  select.value = pitchOptions.includes(existingPitch) ? existingPitch : saved ? 'custom' : '';
-  if (select.value === 'custom') custom.value = saved;
+function pitchField(title, saved, defaultClef = 'bass') {
+  const state = {
+    clef: defaultClef,
+    step: null,
+    accidental: '',
+    customMode: false,
+    hoverStep: null,
+  };
 
-  function update() {
-    customLabel.hidden = select.value !== 'custom';
-    custom.disabled = customLabel.hidden;
-    custom.required = !customLabel.hidden;
+  function applySaved(raw) {
+    const trimmed = String(raw ?? '').trim();
+    const parsed = parseStaffPitch(trimmed);
+    state.hoverStep = null;
+    if (parsed) {
+      state.step = parsed.step;
+      state.accidental = parsed.accidental;
+      state.customMode = false;
+      const preferred = STAFF_CLEFS[defaultClef];
+      if (parsed.step < preferred.minStep || parsed.step > preferred.maxStep) {
+        state.clef = defaultClef === 'bass' ? 'treble' : 'bass';
+      } else {
+        state.clef = defaultClef;
+      }
+    } else if (trimmed) {
+      state.step = null;
+      state.accidental = '';
+      state.customMode = true;
+      state.clef = defaultClef;
+    } else {
+      state.step = null;
+      state.accidental = '';
+      state.customMode = false;
+      state.clef = defaultClef;
+    }
+  }
+
+  const badge = element('span', { className: 'pitch-badge' });
+  const clefButtons = ['bass', 'treble'].map(clefKey => {
+    const btn = button(STAFF_CLEFS[clefKey].label, () => {
+      if (state.clef === clefKey) return;
+      state.clef = clefKey;
+      state.hoverStep = null;
+      render();
+    }, 'pitch-seg-btn');
+    btn.setAttribute('aria-label', title + '切換為' + STAFF_CLEFS[clefKey].ariaLabel);
+    btn.dataset.clef = clefKey;
+    return btn;
+  });
+  const clefToggle = element('div', { className: 'pitch-segmented', role: 'group', ariaLabel: title + '譜號切換' }, clefButtons);
+
+  const svg = svgElement('svg', {
+    class: 'staff-svg',
+    viewBox: `0 0 ${STAFF_VIEWBOX.width} ${STAFF_VIEWBOX.height}`,
+    role: 'slider',
+    tabindex: '0',
+    'aria-label': title + '五線譜選音',
+  });
+  const staffLinesLayer = svgElement('g', { class: 'staff-lines' });
+  const clefLayer = svgElement('g', { class: 'staff-clef', 'aria-hidden': 'true' });
+  const hoverLayer = svgElement('g', { class: 'staff-hover', 'aria-hidden': 'true' });
+  const noteLayer = svgElement('g', { class: 'staff-note', 'aria-hidden': 'true' });
+  const hintText = svgElement('text', {
+    class: 'staff-hint', x: 144, y: STAFF_VIEWBOX.centerY + 4, 'text-anchor': 'middle',
+  });
+  for (let i = -2; i <= 2; i += 1) {
+    const y = STAFF_VIEWBOX.centerY + i * (STAFF_VIEWBOX.stepDy * 2);
+    staffLinesLayer.append(svgElement('line', { x1: 12, y1: y, x2: 228, y2: y }));
+  }
+  svg.append(staffLinesLayer, clefLayer, hoverLayer, noteLayer, hintText);
+
+  const stepDownBtn = button('▼', () => nudgeStep(-1), 'pitch-step-btn');
+  stepDownBtn.setAttribute('aria-label', title + '降一音位');
+  const stepUpBtn = button('▲', () => nudgeStep(1), 'pitch-step-btn');
+  stepUpBtn.setAttribute('aria-label', title + '升一音位');
+  const stepGroup = element('div', { className: 'pitch-segmented' }, stepDownBtn, stepUpBtn);
+
+  const accidentalButtons = [
+    ['b', '♭', '降記號'],
+    ['', '♮', '還原記號'],
+    ['#', '♯', '升記號'],
+  ].map(([acc, symbol, accLabel]) => {
+    const btn = button(symbol, () => {
+      if (state.step == null || state.customMode) return;
+      if (state.accidental === acc) return;
+      state.accidental = acc;
+      render();
+      emitChange();
+    }, 'pitch-seg-btn pitch-acc-btn');
+    btn.setAttribute('aria-label', title + accLabel);
+    btn.dataset.acc = acc;
+    return btn;
+  });
+  const accidentalGroup = element('div', { className: 'pitch-segmented', role: 'group', ariaLabel: title + '升降記號' }, accidentalButtons);
+
+  const clearBtn = button('清除', () => {
+    if (state.step == null && !state.customMode && !custom.value) return;
+    state.step = null;
+    state.accidental = '';
+    state.customMode = false;
+    custom.value = '';
+    updateCustomValidity();
+    render();
+    emitChange();
+  }, 'pitch-action-btn');
+
+  const customToggleBtn = button('自訂', () => {
+    state.customMode = !state.customMode;
+    if (state.customMode && !custom.value && state.step != null) {
+      custom.value = formatStaffPitch(state.step, state.accidental);
+    }
+    updateCustomValidity();
+    render();
+    emitChange();
+    if (state.customMode) custom.focus();
+  }, 'pitch-action-btn');
+
+  const custom = element('input', { maxLength: 1000, placeholder: '例如 B1、D♭3 或補充說明' });
+  const customLabel = label('自訂' + title, custom);
+  customLabel.className = 'pitch-custom-label';
+
+  const staffWrap = element('div', { className: 'staff-wrap' }, svg);
+  const controlsRow = element('div', { className: 'pitch-controls' },
+    stepGroup, accidentalGroup,
+    element('div', { className: 'pitch-actions' }, clearBtn, customToggleBtn));
+  const control = element('div', { className: 'pitch-field' },
+    element('div', { className: 'pitch-header' },
+      element('div', { className: 'pitch-title-group' },
+        element('span', { className: 'pitch-title' }, title),
+        badge),
+      clefToggle),
+    staffWrap,
+    controlsRow,
+    customLabel);
+
+  function emitChange() {
+    control.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function updateCustomValidity() {
+    customLabel.hidden = !state.customMode;
+    custom.disabled = !state.customMode;
+    custom.required = state.customMode;
     custom.setCustomValidity(custom.required && custom.value && !custom.value.trim() ? '請填入音高。' : '');
   }
-  select.onchange = () => {
-    update();
-    if (!custom.disabled) custom.focus();
+
+  custom.oninput = () => {
+    updateCustomValidity();
+    renderBadge();
   };
-  custom.oninput = update;
-  update();
+
+  function stepToY(step, clef) {
+    return STAFF_VIEWBOX.centerY - (step - clef.middleLine) * STAFF_VIEWBOX.stepDy;
+  }
+
+  function clientYToStep(clientY) {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.height) return STAFF_CLEFS[state.clef].middleLine;
+    const svgY = ((clientY - rect.top) / rect.height) * STAFF_VIEWBOX.height;
+    const clef = STAFF_CLEFS[state.clef];
+    const rawStep = Math.round(clef.middleLine + (STAFF_VIEWBOX.centerY - svgY) / STAFF_VIEWBOX.stepDy);
+    return Math.min(clef.maxStep, Math.max(clef.minStep, rawStep));
+  }
+
+  function selectStep(nextStep) {
+    if (state.customMode) {
+      state.customMode = false;
+      updateCustomValidity();
+    }
+    if (state.step === nextStep) {
+      render();
+      return;
+    }
+    state.step = nextStep;
+    render();
+    emitChange();
+  }
+
+  function nudgeStep(delta) {
+    const clef = STAFF_CLEFS[state.clef];
+    if (state.customMode) {
+      state.customMode = false;
+      updateCustomValidity();
+    }
+    if (state.step == null || state.step < clef.minStep || state.step > clef.maxStep) {
+      state.step = clef.middleLine;
+      state.accidental = '';
+    } else {
+      const next = Math.min(clef.maxStep, Math.max(clef.minStep, state.step + delta));
+      if (next === state.step) return;
+      state.step = next;
+    }
+    render();
+    emitChange();
+  }
+
+  let dragging = false;
+  svg.addEventListener('pointerdown', event => {
+    if (event.button != null && event.button !== 0) return;
+    dragging = true;
+    try { svg.setPointerCapture(event.pointerId); } catch {}
+    selectStep(clientYToStep(event.clientY));
+  });
+  svg.addEventListener('pointermove', event => {
+    const hovered = clientYToStep(event.clientY);
+    if (dragging) {
+      selectStep(hovered);
+    } else if (event.pointerType === 'mouse' && state.hoverStep !== hovered) {
+      state.hoverStep = hovered;
+      renderHover();
+    }
+  });
+  const endDrag = () => { dragging = false; };
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
+  svg.addEventListener('pointerleave', () => {
+    dragging = false;
+    if (state.hoverStep != null) {
+      state.hoverStep = null;
+      renderHover();
+    }
+  });
+  svg.addEventListener('keydown', event => {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      nudgeStep(1);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      nudgeStep(-1);
+    } else if (event.key === 'Backspace' || event.key === 'Delete') {
+      event.preventDefault();
+      clearBtn.click();
+    }
+  });
+
+  function renderClef() {
+    clefLayer.replaceChildren();
+    if (state.clef === 'bass') {
+      clefLayer.append(
+        svgElement('circle', { cx: 31.5, cy: 69, r: 4.1, fill: 'currentColor' }),
+        svgElement('path', {
+          d: 'M 31.5 69 C 28.5 60, 36 55.5, 43 56.5 C 52 58, 54.5 68, 51.5 79 C 48.5 90, 38.5 98.5, 25.5 104',
+          fill: 'none', stroke: 'currentColor', 'stroke-width': 4, 'stroke-linecap': 'round',
+        }),
+        svgElement('circle', { cx: 60.5, cy: 62.5, r: 2.5, fill: 'currentColor' }),
+        svgElement('circle', { cx: 60.5, cy: 75.5, r: 2.5, fill: 'currentColor' }),
+      );
+    } else {
+      clefLayer.append(
+        svgElement('path', {
+          d: 'M 42 99 C 36 96, 36 86, 43 85 C 51 84, 54 94, 50 101 C 46 108, 34 109, 29 101 C 24 92, 29 80, 39 70 C 48 61, 50 47, 46 37 C 44 33, 39 35, 39 43 C 39 58, 42 88, 43 114 C 43.5 121, 37 124, 32.5 120',
+          fill: 'none', stroke: 'currentColor', 'stroke-width': 3.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+        }),
+        svgElement('circle', { cx: 32.5, cy: 119, r: 3.1, fill: 'currentColor' }),
+      );
+    }
+  }
+
+  function renderLedgerLines(layer, step, clef) {
+    if (step <= clef.bottomLine - 2) {
+      for (let s = clef.bottomLine - 2; s >= step; s -= 2) {
+        const ly = stepToY(s, clef);
+        layer.append(svgElement('line', {
+          class: 'staff-ledger', x1: STAFF_VIEWBOX.noteX - 15, y1: ly, x2: STAFF_VIEWBOX.noteX + 15, y2: ly,
+        }));
+      }
+    } else if (step >= clef.topLine + 2) {
+      for (let s = clef.topLine + 2; s <= step; s += 2) {
+        const ly = stepToY(s, clef);
+        layer.append(svgElement('line', {
+          class: 'staff-ledger', x1: STAFF_VIEWBOX.noteX - 15, y1: ly, x2: STAFF_VIEWBOX.noteX + 15, y2: ly,
+        }));
+      }
+    }
+  }
+
+  function renderAccidental(layer, y, accidental) {
+    const ax = STAFF_VIEWBOX.noteX - 21;
+    if (accidental === '#') {
+      layer.append(
+        svgElement('path', {
+          class: 'staff-accidental',
+          d: `M ${ax - 2.6} ${y - 9} L ${ax - 2.6} ${y + 9} M ${ax + 2.6} ${y - 9} L ${ax + 2.6} ${y + 9}`,
+          fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round',
+        }),
+        svgElement('path', {
+          class: 'staff-accidental',
+          d: `M ${ax - 6} ${y - 2} L ${ax + 6} ${y - 4.6} M ${ax - 6} ${y + 4.6} L ${ax + 6} ${y + 2}`,
+          fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round',
+        }),
+      );
+    } else if (accidental === 'b') {
+      layer.append(
+        svgElement('path', {
+          class: 'staff-accidental',
+          d: `M ${ax - 2.5} ${y - 13} L ${ax - 2.5} ${y + 5.2} C ${ax + 4.8} ${y + 2.2}, ${ax + 5} ${y - 4.2}, ${ax - 2.5} ${y - 1}`,
+          fill: 'none', stroke: 'currentColor', 'stroke-width': 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+        }),
+      );
+    }
+  }
+
+  function renderHover() {
+    hoverLayer.replaceChildren();
+    if (state.hoverStep == null || state.customMode) return;
+    const clef = STAFF_CLEFS[state.clef];
+    const y = stepToY(state.hoverStep, clef);
+    renderLedgerLines(hoverLayer, state.hoverStep, clef);
+    hoverLayer.append(
+      svgElement('ellipse', {
+        class: 'staff-notehead-ghost',
+        cx: STAFF_VIEWBOX.noteX, cy: y, rx: 7.4, ry: 5.3,
+        transform: `rotate(-18 ${STAFF_VIEWBOX.noteX} ${y})`,
+      }),
+      svgElement('text', {
+        class: 'staff-hover-label',
+        x: STAFF_VIEWBOX.noteX + 20, y: y + 4,
+      }, formatStaffPitch(state.hoverStep, state.accidental, true)),
+    );
+  }
+
+  function renderBadge() {
+    if (state.customMode) {
+      const text = custom.value.trim();
+      badge.textContent = text ? '自訂：' + text : '自訂未填寫';
+      badge.classList.toggle('is-filled', Boolean(text));
+    } else if (state.step != null) {
+      badge.textContent = formatStaffPitch(state.step, state.accidental, true);
+      badge.classList.add('is-filled');
+    } else {
+      badge.textContent = '未填寫';
+      badge.classList.remove('is-filled');
+    }
+  }
+
+  function render() {
+    const clef = STAFF_CLEFS[state.clef];
+    renderClef();
+    noteLayer.replaceChildren();
+    hintText.textContent = '';
+
+    const inRange = state.step != null && state.step >= clef.minStep && state.step <= clef.maxStep;
+    if (!state.customMode && inRange) {
+      const y = stepToY(state.step, clef);
+      renderLedgerLines(noteLayer, state.step, clef);
+      if (state.accidental) renderAccidental(noteLayer, y, state.accidental);
+      const stemUp = state.step < clef.middleLine;
+      const stemX = stemUp ? STAFF_VIEWBOX.noteX + 6.8 : STAFF_VIEWBOX.noteX - 6.8;
+      const stemY2 = stemUp ? y - 34 : y + 34;
+      noteLayer.append(
+        svgElement('line', {
+          class: 'staff-stem', x1: stemX, y1: y, x2: stemX, y2: stemY2,
+        }),
+        svgElement('ellipse', {
+          class: 'staff-notehead',
+          cx: STAFF_VIEWBOX.noteX, cy: y, rx: 7.6, ry: 5.4,
+          transform: `rotate(-18 ${STAFF_VIEWBOX.noteX} ${y})`,
+        }),
+        svgElement('text', {
+          class: 'staff-note-label',
+          x: STAFF_VIEWBOX.noteX + 20, y: y + 4,
+        }, formatStaffPitch(state.step, state.accidental, true)),
+      );
+    } else if (!state.customMode && state.step != null) {
+      const pretty = formatStaffPitch(state.step, state.accidental, true);
+      hintText.textContent = `${pretty} 超出${clef.label}範圍，請點選音位或切換譜號`;
+    } else if (!state.customMode) {
+      hintText.textContent = '點擊或拖曳五線譜選音';
+    }
+
+    renderHover();
+    renderBadge();
+
+    staffWrap.hidden = state.customMode;
+    clefToggle.hidden = state.customMode;
+    stepGroup.hidden = state.customMode;
+    accidentalGroup.hidden = state.customMode;
+
+    for (const btn of clefButtons) {
+      const active = btn.dataset.clef === state.clef;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const btn of accidentalButtons) {
+      const active = state.step != null && !state.customMode && btn.dataset.acc === state.accidental;
+      btn.classList.toggle('is-active', active);
+      btn.disabled = state.step == null || state.customMode;
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    stepDownBtn.disabled = state.customMode || (inRange && state.step <= clef.minStep);
+    stepUpBtn.disabled = state.customMode || (inRange && state.step >= clef.maxStep);
+    clearBtn.disabled = state.step == null && !state.customMode && !custom.value;
+    customToggleBtn.classList.toggle('is-active', state.customMode);
+    customToggleBtn.textContent = state.customMode ? '返回五線譜' : '自訂';
+    svg.setAttribute('aria-valuemin', String(clef.minStep));
+    svg.setAttribute('aria-valuemax', String(clef.maxStep));
+    svg.setAttribute('aria-valuenow', inRange ? String(state.step) : '');
+    svg.setAttribute('aria-valuetext', state.step != null
+      ? `${clef.ariaLabel} ${formatStaffPitch(state.step, state.accidental, true)}`
+      : `${clef.ariaLabel} 未填寫`);
+  }
+
+  applySaved(saved);
+  if (state.customMode) custom.value = saved;
+  updateCustomValidity();
+  render();
+
   return {
-    control: element('div', { className: 'pitch-field' }, label(title, select), customLabel),
-    value: () => select.value === 'custom' ? custom.value.trim() : select.value,
-    draftValue: () => [select.value, custom.value],
+    control,
+    value: () => state.customMode ? custom.value.trim() : formatStaffPitch(state.step, state.accidental),
+    draftValue: () => state.customMode ? ['custom', custom.value] : [formatStaffPitch(state.step, state.accidental), ''],
     restoreDraft: ([choice, text]) => {
-      select.value = choice;
-      custom.value = text;
-      update();
+      if (choice === 'custom') {
+        state.customMode = true;
+        state.step = null;
+        state.accidental = '';
+        custom.value = text;
+      } else {
+        applySaved(choice);
+        custom.value = text;
+      }
+      updateCustomValidity();
+      render();
     },
   };
 }
@@ -831,7 +1283,7 @@ function showReview(judge, person, goldenPerson) {
     return;
   }
   const savedNotes = person.review?.notes ?? [];
-  const pitches = config.notes.slice(0, 2).map((title, i) => pitchField(title, savedNotes[i] ?? ''));
+  const pitches = config.notes.slice(0, 2).map((title, i) => pitchField(title, savedNotes[i] ?? '', i === 0 ? 'bass' : 'treble'));
   const [firstVoice, secondVoice] = [2, 3].map(index => {
     const saved = savedNotes[index] ?? '';
     const known = config.voices.find(voice => voiceKey(voice) === voiceKey(saved));
@@ -950,7 +1402,7 @@ function showReview(judge, person, goldenPerson) {
   }, fieldGroup('分數（每項 1–' + config.max + ' 分）',
     element('div', { className: 'scores' }, scoreTiles), total),
   fieldGroup('音域與聲部',
-    element('div', { className: 'range' }, pitches.map(pitch => pitch.control)),
+    element('div', { className: 'pitch-range' }, pitches.map(pitch => pitch.control)),
     element('div', { className: 'range' }, label(config.notes[2], firstVoice), label(config.notes[3], secondVoice))),
   comments.length ? fieldGroup('評語', ...comments.map((field, i) => label(config.notes[i + 4] +
     (i === 0 ? '（解鎖後工作人員可見）' : '（僅自己可見，不列入共用報表）'), field))) : null,
@@ -1567,14 +2019,46 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
       button('下載錄取結果（CSV）', () => download('錄取結果.csv', csvRows), 'compact-button ghost'),
       button('下載錄取結果（HTML）', () => saveReport('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'),
       button('下載錄取結果（PDF）', () => saveReportPdf('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'));
+    function emailCopyRow(groupLabel, people) {
+      const emails = [...new Set(people.map(person => (person.email || '').trim()).filter(Boolean))];
+      if (!emails.length) return null;
+      const emailLine = emails.join(', ');
+      const input = element('input', {
+        type: 'text',
+        readOnly: true,
+        value: emailLine,
+        ariaLabel: groupLabel + '全部 Email',
+        onfocus: () => input.select(),
+      });
+      const copy = button('複製全部 Email', async () => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(emailLine);
+          } else {
+            input.select();
+            if (!document.execCommand('copy')) throw new Error();
+          }
+          notify('已複製' + groupLabel + '全部 Email');
+        } catch {
+          input.focus();
+          input.select();
+          notify('請複製已選取的 Email。');
+        }
+      }, 'compact-button ghost');
+      return element('div', { className: 'admission-email-copy' },
+        element('small', { className: 'muted' }, '全部 Email（' + emails.length + ' 筆）'),
+        element('div', { className: 'admission-email-copy-row' }, input, copy));
+    }
     const admittedSection = element('section', { className: 'admission-group' },
       element('h3', {}, '錄取者（' + admittedRows.length + ' 人）'),
       admittedRows.length ? dataTable(admittedHeaders, admittedRows, [], 'admission-table')
-        : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'));
+        : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'),
+      emailCopyRow('錄取者', admittedPeople));
     const unadmittedSection = element('section', { className: 'admission-group' },
       element('h3', {}, '沒錄取者（' + unadmittedRows.length + ' 人）'),
       unadmittedRows.length ? dataTable(unadmittedHeaders, unadmittedRows, [], 'admission-table')
-        : element('p', { className: 'muted' }, '目前沒有沒錄取者。'));
+        : element('p', { className: 'muted' }, '目前沒有沒錄取者。'),
+      emailCopyRow('沒錄取者', unadmittedPeople));
     savedList.replaceChildren(exportBar, admittedSection, unadmittedSection);
   }
   renderSaved();
@@ -1918,6 +2402,8 @@ td,th{text-align:center;padding:12px 7px;border-bottom:1px solid #d6ded7;white-s
 th{background:#e1eae4;font-size:13px}.ranking td:nth-child(2),.ranking td:last-child{text-align:left;white-space:normal;min-width:100px}
 .records td:nth-child(2){white-space:normal;min-width:6em}
 .wrap-col-3 td:nth-child(3){white-space:normal;overflow-wrap:anywhere}
+.email-copy{background:white;border:1px solid #d6ded7;border-radius:8px;padding:10px 14px;margin-top:10px;display:grid;gap:4px}
+.email-copy code{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:#183d38;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 a,strong,.score{color:#116356;font-weight:700}a{text-underline-offset:4px}i{display:block;height:3px;background:#ac7c29}
 article{background:white;margin:14px 0;padding:18px 24px;border-left:4px solid #246b5c}
 h3{font-size:19px}h3 small,td small{color:#956721}section{border-top:1px solid #d6ded7;margin-top:10px;padding-top:10px}
@@ -1929,7 +2415,7 @@ dt{font-size:12px;color:#536962}dd{margin:0;white-space:pre-wrap}dl .wide{grid-c
 @media print{body{background:white;font-size:11pt}main{padding:0;max-width:none}.scroll{overflow:visible}
 aside{color:#183d38;background:white;border:1px solid #aaa;padding:8px}aside strong{color:inherit;font-size:22px}
 td,th{padding:6px 3px;font-size:9pt}.ranking td:nth-child(2),.ranking td:last-child{min-width:0;max-width:36mm}
-a{text-decoration:none}tr,section,article{break-inside:avoid}h2,h3{break-after:avoid}article{border:1px solid #aaa}header{padding:10px 0}h1{font-size:26px}}
+a{text-decoration:none}tr,section,article,.email-copy{break-inside:avoid}h2,h3{break-after:avoid}article,.email-copy{border:1px solid #aaa}header{padding:10px 0}h1{font-size:26px}}
 </style></head><body><main>
 <header><div><b>G 大調合唱團　／　甄選紀錄</b><small>匯出時間　${date}（台北）</small></div>
 <h1>${title}</h1></header>
@@ -1954,15 +2440,23 @@ function admissionsReport(admittedRows, unadmittedRows) {
     ? `<div class="scroll"><table class="records wrap-col-3"><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
       <tbody>${rows.map(row => '<tr>' + row.map(v => '<td>' + escapeReport(v) + '</td>').join('') + '</tr>').join('')}</tbody></table></div>`
     : `<p class="note">${escapeReport(emptyText)}</p>`;
+  const renderEmailCopy = rows => {
+    const emails = [...new Set(rows.map(row => String(row[2] ?? '').trim()).filter(v => v && v !== '—'))];
+    return emails.length
+      ? `<div class="email-copy"><b>全部 Email（${emails.length} 筆，點選即可全選複製）</b><code>${escapeReport(emails.join(', '))}</code></div>`
+      : '';
+  };
   const total = admittedRows.length + unadmittedRows.length;
   return reportPage('錄取結果', `<aside>${[['應試人數', total], ['錄取人數', admittedRows.length], ['沒錄取人數', unadmittedRows.length]]
     .map(([label, value]) => `<div>${label}<strong>${value}</strong></div>`).join('')}</aside>
 <h2><em>01</em>錄取者</h2>
 <p class="note">共 ${admittedRows.length} 人</p>
 ${renderTable(admittedHeaders, admittedRows, '目前沒有錄取者。')}
+${renderEmailCopy(admittedRows)}
 <h2><em>02</em>沒錄取者</h2>
 <p class="note">共 ${unadmittedRows.length} 人</p>
-${renderTable(unadmittedHeaders, unadmittedRows, '目前沒有沒錄取者。')}`);
+${renderTable(unadmittedHeaders, unadmittedRows, '目前沒有沒錄取者。')}
+${renderEmailCopy(unadmittedRows)}`);
 }
 
 let activePrintFrame = null;
