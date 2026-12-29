@@ -43,7 +43,7 @@ assert.equal(filtered.match(/<tr><td>1<\/td>/g).length, 2);
 assert.match(filtered, /44[.]00/);
 
 const admissionHtml = admissionsReport(
-  [['01', '小禾', 'xiaohe@example.com', 'Tenor 2', 'Bass 1'], ['04', '若晴', 'ruoqing@example.com', 'Soprano 1', '—']],
+  [['01', '小禾', 'Tenor 2', 'Bass 1', 'xiaohe@example.com'], ['04', '若晴', 'Soprano 1', '—', 'ruoqing@example.com']],
   [['02', '阿澄', 'acheng@example.com'], ['03', '<script>', '—']],
 );
 assert.match(admissionHtml, /錄取者/);
@@ -54,7 +54,7 @@ assert.match(admissionHtml, /&lt;script&gt;/);
 assert.doesNotMatch(admissionHtml, /<script>/);
 const emptyAdmittedHtml = admissionsReport([], [['01', '小禾', 'xiaohe@example.com']]);
 assert.match(emptyAdmittedHtml, /目前沒有錄取者/);
-const emptyUnadmittedHtml = admissionsReport([['01', '小禾', 'xiaohe@example.com', 'Tenor 2', '—']], []);
+const emptyUnadmittedHtml = admissionsReport([['01', '小禾', 'Tenor 2', '—', 'xiaohe@example.com']], []);
 assert.match(emptyUnadmittedHtml, /目前沒有沒錄取者/);
 assert.match(source, /function saveReportPdf\(/);
 assert.match(source, /\['CSV', 'HTML', 'PDF'\]/);

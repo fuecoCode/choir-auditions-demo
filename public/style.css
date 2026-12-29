@@ -2706,6 +2706,11 @@ body:has(.judge-timer-floating:not([hidden])) main {
   }
 }
 
+.table-container {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .table-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -2779,7 +2784,9 @@ th {
 
 .admission-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.65rem;
+  min-width: 0;
 }
 
 .admission-group h3 {

@@ -1496,7 +1496,7 @@ function dataTable(headers, rows, wrapColumns = [], className = '', hiddenColumn
   const region = element('div', { className: ['table-scroll', wide && 'wide-table', className].filter(Boolean).join(' '), tabIndex: 0,
     role: 'region', ariaLabel: wide ? '可橫向捲動的資料表' : '資料表' },
     element('table', {}, head, body));
-  return wide ? element('div', {}, element('small', { className: 'table-swipe-hint' }, '左右滑動可查看全部欄位'), region) : region;
+  return wide ? element('div', { className: 'table-container' }, element('small', { className: 'table-swipe-hint' }, '左右滑動可查看全部欄位'), region) : region;
 }
 
 function columnSelector(key, headers, onChange, defaultHidden = []) {
@@ -2002,7 +2002,7 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
     return panel(title, element('p', { role: 'status' }, updateRequired));
   }
   if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
-  const admittedHeaders = ['報名編號', '稱呼', 'Email', '第一順位', '第二順位'];
+  const admittedHeaders = ['報名編號', '稱呼', '第一順位', '第二順位', 'Email'];
   const unadmittedHeaders = ['報名編號', '稱呼', 'Email'];
   let admittedRows = [];
   let unadmittedRows = [];
@@ -2011,7 +2011,7 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
     button('下載錄取結果（CSV）', () => download('錄取結果.csv', csvRows), 'compact-button ghost'),
     button('下載錄取結果（HTML）', () => saveReport('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'),
     button('下載錄取結果（PDF）', () => saveReportPdf('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'));
-  const { controls: columnControls, hiddenColumns } = columnSelector('admissions', admittedHeaders, renderSaved, ['Email']);
+  const { controls: columnControls, hiddenColumns } = columnSelector('admissions', admittedHeaders, renderSaved);
   const savedList = element('div', { className: 'stack', ariaLive: 'polite' });
   function renderGroupTable(headers, rows, emptyMessage) {
     if (!rows.length) return element('p', { className: 'muted' }, emptyMessage);
@@ -2025,18 +2025,18 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
     const admittedPeople = applicants.filter(person => Object.hasOwn(admissions, person.id));
     const unadmittedPeople = applicants.filter(person => !Object.hasOwn(admissions, person.id));
     admittedRows = admittedPeople.map(person => [
-      number(person.id), person.name, person.email || '—', admissions[person.id], admissionSecondVoices[person.id] ?? '—',
+      number(person.id), person.name, admissions[person.id], admissionSecondVoices[person.id] ?? '—', person.email || '—',
     ]);
     unadmittedRows = unadmittedPeople.map(person => [
       number(person.id), person.name, person.email || '—',
     ]);
     csvRows = [
-      ['錄取結果', '報名編號', '稱呼', 'Email', '第一順位', '第二順位'],
+      ['錄取結果', '報名編號', '稱呼', '第一順位', '第二順位', 'Email'],
       ...admittedPeople.map(person => [
-        '錄取', number(person.id), person.name, person.email || '', admissions[person.id], admissionSecondVoices[person.id] ?? '',
+        '錄取', number(person.id), person.name, admissions[person.id], admissionSecondVoices[person.id] ?? '', person.email || '',
       ]),
       ...unadmittedPeople.map(person => [
-        '沒錄取', number(person.id), person.name, person.email || '', '', '',
+        '沒錄取', number(person.id), person.name, '', '', person.email || '',
       ]),
     ];
     function emailCopyRow(groupLabel, people) {
@@ -2419,7 +2419,7 @@ h2{margin:32px 0 8px;font-size:21px}em{color:#926521;font:italic 22px Georgia;ma
 td,th{text-align:center;padding:12px 7px;border-bottom:1px solid #d6ded7;white-space:nowrap}
 th{background:#e1eae4;font-size:13px}.ranking td:nth-child(2),.ranking td:last-child{text-align:left;white-space:normal;min-width:100px}
 .records td:nth-child(2){white-space:normal;min-width:6em}
-.wrap-col-3 td:nth-child(3){white-space:normal;overflow-wrap:anywhere}
+.wrap-last-col td:last-child{white-space:normal;overflow-wrap:anywhere}
 .email-copy{background:white;border:1px solid #d6ded7;border-radius:8px;padding:10px 14px;margin-top:10px;display:grid;gap:4px}
 .email-copy code{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:#183d38;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 a,strong,.score{color:#116356;font-weight:700}a{text-underline-offset:4px}i{display:block;height:3px;background:#ac7c29}
@@ -2452,14 +2452,15 @@ function tableReport(name, headers, rows) {
 }
 
 function admissionsReport(admittedRows, unadmittedRows) {
-  const admittedHeaders = ['報名編號', '稱呼', 'Email', '第一順位', '第二順位'];
+  const admittedHeaders = ['報名編號', '稱呼', '第一順位', '第二順位', 'Email'];
   const unadmittedHeaders = ['報名編號', '稱呼', 'Email'];
   const renderTable = (headers, rows, emptyText) => rows.length
-    ? `<div class="scroll"><table class="records wrap-col-3"><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
+    ? `<div class="scroll"><table class="records wrap-last-col"><thead><tr>${headers.map(h => '<th>' + escapeReport(h) + '</th>').join('')}</tr></thead>
       <tbody>${rows.map(row => '<tr>' + row.map(v => '<td>' + escapeReport(v) + '</td>').join('') + '</tr>').join('')}</tbody></table></div>`
     : `<p class="note">${escapeReport(emptyText)}</p>`;
-  const renderEmailCopy = rows => {
-    const emails = [...new Set(rows.map(row => String(row[2] ?? '').trim()).filter(v => v && v !== '—'))];
+  const renderEmailCopy = (headers, rows) => {
+    const emailIndex = headers.indexOf('Email');
+    const emails = [...new Set(rows.map(row => String(row[emailIndex] ?? '').trim()).filter(v => v && v !== '—'))];
     return emails.length
       ? `<div class="email-copy"><b>全部 Email（${emails.length} 筆，點選即可全選複製）</b><code>${escapeReport(emails.join(', '))}</code></div>`
       : '';
@@ -2470,11 +2471,11 @@ function admissionsReport(admittedRows, unadmittedRows) {
 <h2><em>01</em>錄取者</h2>
 <p class="note">共 ${admittedRows.length} 人</p>
 ${renderTable(admittedHeaders, admittedRows, '目前沒有錄取者。')}
-${renderEmailCopy(admittedRows)}
+${renderEmailCopy(admittedHeaders, admittedRows)}
 <h2><em>02</em>沒錄取者</h2>
 <p class="note">共 ${unadmittedRows.length} 人</p>
 ${renderTable(unadmittedHeaders, unadmittedRows, '目前沒有沒錄取者。')}
-${renderEmailCopy(unadmittedRows)}`);
+${renderEmailCopy(unadmittedHeaders, unadmittedRows)}`);
 }
 
 let activePrintFrame = null;
