@@ -51,6 +51,53 @@
         </div>
       </section>
 
+      <section id="applicant-progress-panel" class="panel applicant-progress-panel" aria-labelledby="applicant-progress-heading">
+        <div class="applicant-progress-header">
+          <h2 id="applicant-progress-heading">面試進度</h2>
+          <span id="applicant-progress-summary" class="applicant-progress-summary"></span>
+        </div>
+        <ol id="applicant-progress" class="applicant-progress">
+          <li class="progress-step" data-step="checkIn">
+            <span class="progress-node" aria-hidden="true">1</span>
+            <div class="progress-body">
+              <span class="progress-title">報到</span>
+              <span class="progress-state"></span>
+            </div>
+          </li>
+          <li class="progress-step" data-step="ticket">
+            <span class="progress-node" aria-hidden="true">2</span>
+            <div class="progress-body">
+              <span class="progress-title">取號</span>
+              <span class="progress-desc" id="progress-ticket-desc"></span>
+              <span class="progress-state"></span>
+            </div>
+          </li>
+          <li class="progress-step" data-step="interview">
+            <span class="progress-node" aria-hidden="true">3</span>
+            <div class="progress-body">
+              <span class="progress-title">面試</span>
+              <span class="progress-desc">聊聊天認識你</span>
+              <span class="progress-state"></span>
+            </div>
+          </li>
+          <li class="progress-step" data-step="audition">
+            <span class="progress-node" aria-hidden="true">4</span>
+            <div class="progress-body">
+              <span class="progress-title">試唱</span>
+              <span class="progress-desc">發聲視譜自選曲</span>
+              <span class="progress-state"></span>
+            </div>
+          </li>
+          <li class="progress-step" data-step="finished">
+            <span class="progress-node" aria-hidden="true">5</span>
+            <div class="progress-body">
+              <span class="progress-title">結束可以離開</span>
+              <span class="progress-state"></span>
+            </div>
+          </li>
+        </ol>
+      </section>
+
       <section class="panel">
         <h2>個人照片</h2>
         <div id="applicant-photo"></div>

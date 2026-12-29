@@ -134,6 +134,17 @@ async function initQuestionnaire() {
     const checkInStatus = document.querySelector('#applicant-check-in-status');
     const guide = document.querySelector('#applicant-check-in-guide');
     const callStatus = document.querySelector('#applicant-call-status');
+    const progressList = document.querySelector('#applicant-progress');
+    const progressSummary = document.querySelector('#applicant-progress-summary');
+    const ticketDesc = document.querySelector('#progress-ticket-desc');
+    const progressSteps = progressList ? [...progressList.querySelectorAll('.progress-step')] : [];
+    const progressStateLabels = {
+      checkIn: { done: '已完成', current: '請按上方報到', cancelled: '已取消' },
+      ticket: { done: '已完成', cancelled: '已取消' },
+      interview: { done: '已完成', active: '輪到您了', current: '等待叫號' },
+      audition: { done: '已完成', active: '輪到您了', current: '等待叫號' },
+      finished: { done: '可以離開' },
+    };
     const titles = { interview: '面試', audition: '試唱' };
     let refreshing = false;
     let checkInRevision = 0;
@@ -141,6 +152,42 @@ async function initQuestionnaire() {
       const text = document.querySelector('#completion-message');
       if (text.textContent !== (message ?? '')) text.textContent = message ?? '';
       document.querySelector('#completion-panel').hidden = !message;
+    }
+    function showProgress(progress, queueNumber, cancelled) {
+      if (!progressList || !progress) return;
+      const ticketText = queueNumber != null ? String(queueNumber).padStart(2, '0') + ' 號' : '';
+      if (ticketDesc && ticketDesc.textContent !== ticketText) ticketDesc.textContent = ticketText;
+      progressSteps.forEach((step, index) => {
+        const key = step.dataset.step;
+        const state = progress[key] ?? 'upcoming';
+        step.classList.toggle('is-done', state === 'done');
+        step.classList.toggle('is-active', state === 'active');
+        step.classList.toggle('is-current', state === 'current');
+        step.classList.toggle('is-upcoming', state === 'upcoming');
+        step.classList.toggle('is-cancelled', state === 'cancelled');
+        if (state === 'active' || state === 'current') step.setAttribute('aria-current', 'step');
+        else step.removeAttribute('aria-current');
+        const node = step.querySelector('.progress-node');
+        const symbol = state === 'done' ? '✓' : String(index + 1);
+        if (node && node.textContent !== symbol) node.textContent = symbol;
+        const badge = step.querySelector('.progress-state');
+        const label = progressStateLabels[key]?.[state] ?? '';
+        if (badge && badge.textContent !== label) badge.textContent = label;
+      });
+      if (progressSummary) {
+        const summary = cancelled ? '已取消面試'
+          : progress.finished === 'done' ? '已完成全部流程'
+          : progress.audition === 'active' ? '試唱中'
+          : progress.interview === 'active' ? '面試中'
+          : queueNumber == null ? '等待報到'
+          : progress.audition === 'done' && progress.interview === 'done' ? ''
+          : progress.audition === 'current' ? '等待試唱'
+          : '等待面試';
+        if (progressSummary.textContent !== summary) progressSummary.textContent = summary;
+        progressSummary.classList.toggle('is-done', !cancelled && progress.finished === 'done');
+        progressSummary.classList.toggle('is-active', !cancelled && (progress.interview === 'active' || progress.audition === 'active'));
+        progressSummary.classList.toggle('is-cancelled', Boolean(cancelled));
+      }
     }
     function showCheckIn(queueNumber, cancelled) {
       checkIn.hidden = guide.hidden = cancelled || queueNumber != null;
@@ -173,10 +220,11 @@ async function initQuestionnaire() {
           return;
         }
         if (!session.ok || !queue.ok) throw new Error();
-        const [{ queueNumber, cancelled, event, completionMessage }, snapshot] = await Promise.all([session.json(), queue.json()]);
+        const [{ queueNumber, cancelled, event, completionMessage, progress }, snapshot] = await Promise.all([session.json(), queue.json()]);
         if (currentToken() !== token || checkIn.disabled || checkInRevision !== revision) return;
         showCheckIn(queueNumber, cancelled);
         showCompletion(completionMessage);
+        showProgress(progress, queueNumber, cancelled);
         const called = completionMessage || cancelled || queueNumber == null || event?.id !== snapshot.event?.id ? [] :
           Object.keys(titles).filter(stage => snapshot[stage]?.current === queueNumber).map(stage => titles[stage]);
         showCall(called.length ? '輪到您了，請前往' + called.join('、') + '區。' : '');
@@ -189,6 +237,7 @@ async function initQuestionnaire() {
     }
     showCompletion(applicant.completionMessage);
     showCheckIn(applicant.queueNumber, applicant.cancelled);
+    showProgress(applicant.progress, applicant.queueNumber, applicant.cancelled);
     checkIn.onclick = async () => {
       checkInRevision++;
       checkIn.disabled = true;
@@ -207,6 +256,11 @@ async function initQuestionnaire() {
         const { queueNumber, cancelled } = await result.json();
         if (!cancelled && (!Number.isInteger(queueNumber) || queueNumber < 1)) throw new Error();
         showCheckIn(queueNumber, cancelled);
+        if (!cancelled) {
+          showProgress({
+            checkIn: 'done', ticket: 'done', interview: 'current', audition: 'upcoming', finished: 'upcoming',
+          }, queueNumber, false);
+        }
       } catch {
         checkInStatus.textContent = '暫時無法報到，請重試。';
       } finally {

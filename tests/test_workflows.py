@@ -779,6 +779,121 @@ class WorkflowTests(unittest.TestCase):
             200,
         )
 
+    def test_auto_finish_when_all_audition_judges_score_and_manual_override(self):
+        self.settings.score_max = 10
+        with self.active() as (db, _):
+            server.store_roster(
+                db,
+                '受試編號,姓名,手機,信箱\n'
+                '1,甲,0912345678,a@example.com\n'
+                '2,乙,0987654321,b@example.com\n',
+            )
+        self.assertEqual(self.request('POST', '/api/judge-slots', {'stage': 'audition', 'count': 2}, self.admin_token)[0], 200)
+        j1 = self.request('POST', '/api/join', {'stage': 'audition', 'id': 1, 'name': '考官一', 'password': 'judge-test'})[1]['token']
+        j2 = self.request('POST', '/api/join', {'stage': 'audition', 'id': 2, 'name': '考官二', 'password': 'judge-test'})[1]['token']
+        applicant_token = self.request('POST', '/api/applicant', {'email': 'a@example.com', 'phone': '0912345678'})[1]['token']
+        self.assertEqual(self.request('POST', '/api/applicant-check-in', {}, applicant_token)[0], 200)
+
+        review_body = lambda applicant_id, score=8: {
+            'applicant': applicant_id, 'scores': [score] * len(server.ITEMS), 'notes': ['C3', 'C5', '', '', '總評', ''],
+        }
+
+        # After 1 of 2 judges scores, applicant 1 is not finished yet.
+        self.assertEqual(self.request('POST', '/api/review', review_body(1), j1)[0], 200)
+        session = self.request('GET', '/api/applicant-session', token=applicant_token)[1]
+        self.assertIsNone(session['completionMessage'])
+        self.assertEqual(session['progress']['finished'], 'upcoming')
+
+        # After 2 of 2 judges score, applicant 1 is automatically marked finished.
+        self.assertEqual(self.request('POST', '/api/review', review_body(1), j2)[0], 200)
+        session = self.request('GET', '/api/applicant-session', token=applicant_token)[1]
+        self.assertEqual(session['completionMessage'], server.DEFAULT_COMPLETION_MESSAGE)
+        self.assertEqual(session['progress']['finished'], 'done')
+        results = self.request('GET', '/api/results', token=self.admin_token)[1]
+        self.assertTrue(results['applicants'][0]['finished'])
+
+        # Staff can still manually revoke finished, and editing an existing review respects the manual override.
+        self.assertEqual(self.request('POST', '/api/applicant-status', {'applicant': 1, 'finished': False}, self.admin_token)[0], 200)
+        self.assertIsNone(self.request('GET', '/api/applicant-session', token=applicant_token)[1]['completionMessage'])
+        self.assertEqual(self.request('POST', '/api/review', review_body(1, score=9), j1)[0], 200)
+        self.assertIsNone(self.request('GET', '/api/applicant-session', token=applicant_token)[1]['completionMessage'])
+
+        # Staff can still manually mark finished again.
+        self.assertEqual(self.request('POST', '/api/applicant-status', {'applicant': 1, 'finished': True}, self.admin_token)[0], 200)
+        self.assertEqual(self.request('GET', '/api/applicant-session', token=applicant_token)[1]['completionMessage'],
+                         server.DEFAULT_COMPLETION_MESSAGE)
+
+        # Applicant 2 (not checked in) is not auto-finished even if all judges score.
+        self.assertEqual(self.request('POST', '/api/review', review_body(2), j1)[0], 200)
+        self.assertEqual(self.request('POST', '/api/review', review_body(2), j2)[0], 200)
+        results = self.request('GET', '/api/results', token=self.admin_token)[1]
+        self.assertFalse(results['applicants'][1]['finished'])
+
+    def test_applicant_progress_tracks_all_five_stages(self):
+        with self.active() as (db, _):
+            server.store_roster(db, '受試編號,姓名,手機,信箱\n1,甲,0912345678,a@example.com\n')
+        token = self.request('POST', '/api/applicant', {'email': 'a@example.com', 'phone': '0912345678'})[1]['token']
+
+        def progress(path='/api/applicant-session'):
+            return self.request('GET', path, token=token)[1]['progress']
+
+        def advance(stage):
+            queues = self.request('GET', '/api/queue-control', token=self.admin_token)[1]
+            status, _, _ = self.request(
+                'POST', '/api/queue',
+                {'stage': stage, 'action': 'advance', 'revision': queues[stage]['revision']},
+                self.admin_token,
+            )
+            self.assertEqual(status, 200)
+
+        # Page contains all 5 progress bar labels.
+        _, html, _ = self.request('GET', '/applicant/questionnaire/')
+        for text in ('報到', '取號', '面試', '聊聊天認識你', '試唱', '發聲視譜自選曲', '結束可以離開'):
+            self.assertIn(text.encode('utf-8'), html)
+
+        # 1. Before check-in
+        self.assertEqual(progress('/api/applicant'), {
+            'checkIn': 'current', 'ticket': 'upcoming', 'interview': 'upcoming', 'audition': 'upcoming', 'finished': 'upcoming',
+        })
+
+        # 2. After check-in & ticket
+        self.assertEqual(self.request('POST', '/api/applicant-check-in', {}, token)[0], 200)
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'current', 'audition': 'upcoming', 'finished': 'upcoming',
+        })
+
+        # 3. Called for interview, then completed interview
+        advance('interview')
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'active', 'audition': 'upcoming', 'finished': 'upcoming',
+        })
+        advance('interview')
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'done', 'audition': 'current', 'finished': 'upcoming',
+        })
+
+        # 4. Called for audition, then completed audition
+        advance('audition')
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'done', 'audition': 'active', 'finished': 'upcoming',
+        })
+        advance('audition')
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'done', 'audition': 'done', 'finished': 'upcoming',
+        })
+
+        # 5. Finished
+        self.assertEqual(self.request('POST', '/api/applicant-status', {'applicant': 1, 'finished': True}, self.admin_token)[0], 200)
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'done', 'audition': 'done', 'finished': 'done',
+        })
+
+        # Cancelled overrides progress
+        self.assertEqual(self.request('POST', '/api/applicant-status', {'applicant': 1, 'cancelled': True}, self.admin_token)[0], 200)
+        self.assertEqual(progress(), {
+            'checkIn': 'done', 'ticket': 'done', 'interview': 'cancelled', 'audition': 'cancelled', 'finished': 'cancelled',
+        })
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -753,6 +753,80 @@ def judge_count(db, stage='audition'):
     return db.execute('SELECT judges FROM settings').fetchone()['judges']
 
 
+def applicant_progress(db, applicant_id, queue_number, cancelled, finished):
+    if cancelled:
+        checked = queue_number is not None
+        return {
+            'checkIn': 'done' if checked else 'cancelled',
+            'ticket': 'done' if checked else 'cancelled',
+            'interview': 'cancelled',
+            'audition': 'cancelled',
+            'finished': 'cancelled',
+        }
+    if queue_number is None:
+        return {
+            'checkIn': 'current',
+            'ticket': 'upcoming',
+            'interview': 'upcoming',
+            'audition': 'upcoming',
+            'finished': 'upcoming',
+        }
+    if finished:
+        return {
+            'checkIn': 'done',
+            'ticket': 'done',
+            'interview': 'done',
+            'audition': 'done',
+            'finished': 'done',
+        }
+    queues = stage_queue_states(db)
+    interview_current, interview_progress = queues['interview']
+    audition_current, audition_progress = queues['audition']
+    interview_called = interview_current == applicant_id
+    audition_called = audition_current == applicant_id
+    has_interview_note = db.execute(
+        'SELECT 1 FROM interview_notes WHERE applicant=? LIMIT 1', (applicant_id,)
+    ).fetchone() is not None
+    audition_reviews = db.execute(
+        'SELECT COUNT(*) AS count FROM reviews WHERE applicant=?', (applicant_id,)
+    ).fetchone()['count']
+    audition_judges = judge_count(db, 'audition')
+
+    interview_done = (not interview_called) and (
+        applicant_id in interview_progress['completed'] or has_interview_note
+    )
+    audition_done = (not audition_called) and (
+        applicant_id in audition_progress['completed']
+        or (audition_judges > 0 and audition_reviews >= audition_judges)
+    )
+
+    if interview_called:
+        interview_state = 'active'
+    elif interview_done:
+        interview_state = 'done'
+    elif audition_called:
+        interview_state = 'upcoming'
+    else:
+        interview_state = 'current'
+
+    if audition_called:
+        audition_state = 'active'
+    elif audition_done:
+        audition_state = 'done'
+    elif interview_done and not interview_called:
+        audition_state = 'current'
+    else:
+        audition_state = 'upcoming'
+
+    return {
+        'checkIn': 'done',
+        'ticket': 'done',
+        'interview': interview_state,
+        'audition': audition_state,
+        'finished': 'upcoming',
+    }
+
+
 def admission_list(db):
     rows = list(db.execute('SELECT applicant, voice, second_voice FROM admissions'))
     return {'admissions': {str(row['applicant']): row['voice'] for row in rows},
@@ -1158,9 +1232,10 @@ class Handler(BaseHTTPRequestHandler):
             checkin = db.execute('SELECT number FROM applicant_checkins WHERE applicant=?', (number,)).fetchone()
             queue_number = checkin['number'] if checkin else None
             cancelled = self.applicant_cancelled(db, number)
-            finished = db.execute('SELECT 1 FROM finished_applicants WHERE applicant=?', (number,)).fetchone()
+            finished = db.execute('SELECT 1 FROM finished_applicants WHERE applicant=?', (number,)).fetchone() is not None
             status = {'queueNumber': queue_number, 'cancelled': cancelled, 'event': self.event,
-                      'completionMessage': completion_message(db) if finished and not cancelled else None}
+                      'completionMessage': completion_message(db) if finished and not cancelled else None,
+                      'progress': applicant_progress(db, number, queue_number, cancelled, finished)}
             if self.path == '/api/applicant-session':
                 return {'id': number, **status}
             return {**visible_questionnaire(record, questionnaire_visibility(db), self.server.applicant_fields),
@@ -1448,6 +1523,9 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT 1 FROM applicants WHERE id=?', (applicant,)).fetchone():
                 raise RequestError('應試者已移除，請更新名單。', 404)
+            already_reviewed = db.execute(
+                'SELECT 1 FROM reviews WHERE applicant=? AND judge=?', (applicant, judge['id'])
+            ).fetchone() is not None
             cursor = db.execute('INSERT INTO reviews(applicant, judge, scores, notes) '
                        'SELECT ?, id, ?, ? FROM judges WHERE token=? '
                        'ON CONFLICT(applicant, judge) DO UPDATE SET scores=excluded.scores, '
@@ -1461,6 +1539,15 @@ class Handler(BaseHTTPRequestHandler):
                        'SELECT r.applicant, a.name, r.judge, j.name, r.scores, r.notes, r.updated FROM reviews r '
                        'JOIN applicants a ON a.id=r.applicant JOIN judges j ON j.id=r.judge '
                        'WHERE r.applicant=? AND r.judge=?', (applicant, judge['id']))
+            total_judges = judge_count(db, 'audition')
+            if (not already_reviewed and total_judges > 0
+                    and not self.applicant_cancelled(db, applicant)
+                    and db.execute('SELECT 1 FROM applicant_checkins WHERE applicant=?', (applicant,)).fetchone()):
+                review_count = db.execute(
+                    'SELECT COUNT(*) AS count FROM reviews WHERE applicant=?', (applicant,)
+                ).fetchone()['count']
+                if review_count >= total_judges:
+                    db.execute('INSERT INTO finished_applicants VALUES (?) ON CONFLICT DO NOTHING', (applicant,))
         return {'ok': True}
 
     def review_log_page(self, db, before):
