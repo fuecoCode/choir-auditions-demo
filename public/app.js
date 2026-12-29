@@ -1499,23 +1499,17 @@ function dataTable(headers, rows, wrapColumns = [], className = '', hiddenColumn
   return wide ? element('div', {}, element('small', { className: 'table-swipe-hint' }, '左右滑動可查看全部欄位'), region) : region;
 }
 
-function selectableTable(key, headers, wrapColumns, className, emptyMessage) {
+function columnSelector(key, headers, onChange, defaultHidden = []) {
   const storageKey = 'choir-hidden-columns-' + key;
-  const hiddenColumns = new Set();
+  const hiddenColumns = new Set(headers.filter(header => defaultHidden.includes(header)));
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey));
-    if (Array.isArray(saved)) headers.filter(header => saved.includes(header)).forEach(header => hiddenColumns.add(header));
+    if (Array.isArray(saved)) {
+      hiddenColumns.clear();
+      headers.filter(header => saved.includes(header)).forEach(header => hiddenColumns.add(header));
+    }
   } catch {
     // Column choices remain usable when browser storage is unavailable.
-  }
-  const content = element('div');
-  let rows = [];
-  function render() {
-    const message = hiddenColumns.size === headers.length ? '請勾選至少一個要顯示的欄位。' : emptyMessage;
-    const table = rows.length && hiddenColumns.size < headers.length
-      ? dataTable(headers, rows, wrapColumns, className, hiddenColumns)
-      : message ? element('p', { className: 'muted', role: 'status' }, message) : null;
-    content.replaceChildren(...(table ? [table] : []));
   }
   const controls = element('details', { className: 'table-column-options' },
     element('summary', {}, '顯示欄位'),
@@ -1529,10 +1523,24 @@ function selectableTable(key, headers, wrapColumns, className, emptyMessage) {
         } catch {
           // Keep the current selections for this view.
         }
-        render();
+        onChange();
       };
       return element('label', { className: 'confirmation' }, input, header);
     })));
+  return { controls, hiddenColumns };
+}
+
+function selectableTable(key, headers, wrapColumns, className, emptyMessage, defaultHidden = []) {
+  const content = element('div');
+  let rows = [];
+  const { controls, hiddenColumns } = columnSelector(key, headers, render, defaultHidden);
+  function render() {
+    const message = hiddenColumns.size === headers.length ? '請勾選至少一個要顯示的欄位。' : emptyMessage;
+    const table = rows.length && hiddenColumns.size < headers.length
+      ? dataTable(headers, rows, wrapColumns, className, hiddenColumns)
+      : message ? element('p', { className: 'muted', role: 'status' }, message) : null;
+    content.replaceChildren(...(table ? [table] : []));
+  }
   return { controls, content, setRows(nextRows) { rows = nextRows; render(); } };
 }
 
@@ -1994,19 +2002,35 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
     return panel(title, element('p', { role: 'status' }, updateRequired));
   }
   if (!applicants.length) return panel(title, element('p', {}, '目前沒有應試資料。'));
+  const admittedHeaders = ['報名編號', '稱呼', 'Email', '第一順位', '第二順位'];
+  const unadmittedHeaders = ['報名編號', '稱呼', 'Email'];
+  let admittedRows = [];
+  let unadmittedRows = [];
+  let csvRows = [];
+  const exportBar = element('div', { className: 'row metrics' },
+    button('下載錄取結果（CSV）', () => download('錄取結果.csv', csvRows), 'compact-button ghost'),
+    button('下載錄取結果（HTML）', () => saveReport('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'),
+    button('下載錄取結果（PDF）', () => saveReportPdf('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'));
+  const { controls: columnControls, hiddenColumns } = columnSelector('admissions', admittedHeaders, renderSaved, ['Email']);
   const savedList = element('div', { className: 'stack', ariaLive: 'polite' });
+  function renderGroupTable(headers, rows, emptyMessage) {
+    if (!rows.length) return element('p', { className: 'muted' }, emptyMessage);
+    const tableHidden = new Set(headers.filter(header => hiddenColumns.has(header)));
+    if (tableHidden.size === headers.length) {
+      return element('p', { className: 'muted', role: 'status' }, '請勾選至少一個要顯示的欄位。');
+    }
+    return dataTable(headers, rows, [], 'admission-table admission-result-table', tableHidden);
+  }
   function renderSaved() {
-    const admittedHeaders = ['報名編號', '稱呼', 'Email', '第一順位', '第二順位'];
-    const unadmittedHeaders = ['報名編號', '稱呼', 'Email'];
     const admittedPeople = applicants.filter(person => Object.hasOwn(admissions, person.id));
     const unadmittedPeople = applicants.filter(person => !Object.hasOwn(admissions, person.id));
-    const admittedRows = admittedPeople.map(person => [
+    admittedRows = admittedPeople.map(person => [
       number(person.id), person.name, person.email || '—', admissions[person.id], admissionSecondVoices[person.id] ?? '—',
     ]);
-    const unadmittedRows = unadmittedPeople.map(person => [
+    unadmittedRows = unadmittedPeople.map(person => [
       number(person.id), person.name, person.email || '—',
     ]);
-    const csvRows = [
+    csvRows = [
       ['錄取結果', '報名編號', '稱呼', 'Email', '第一順位', '第二順位'],
       ...admittedPeople.map(person => [
         '錄取', number(person.id), person.name, person.email || '', admissions[person.id], admissionSecondVoices[person.id] ?? '',
@@ -2015,10 +2039,6 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
         '沒錄取', number(person.id), person.name, person.email || '', '', '',
       ]),
     ];
-    const exportBar = element('div', { className: 'row metrics' },
-      button('下載錄取結果（CSV）', () => download('錄取結果.csv', csvRows), 'compact-button ghost'),
-      button('下載錄取結果（HTML）', () => saveReport('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'),
-      button('下載錄取結果（PDF）', () => saveReportPdf('錄取結果', admissionsReport(admittedRows, unadmittedRows)), 'compact-button ghost'));
     function emailCopyRow(groupLabel, people) {
       const emails = [...new Set(people.map(person => (person.email || '').trim()).filter(Boolean))];
       if (!emails.length) return null;
@@ -2051,15 +2071,13 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
     }
     const admittedSection = element('section', { className: 'admission-group' },
       element('h3', {}, '錄取者（' + admittedRows.length + ' 人）'),
-      admittedRows.length ? dataTable(admittedHeaders, admittedRows, [], 'admission-table')
-        : element('p', { className: 'muted' }, '目前沒有已儲存的錄取者。'),
+      renderGroupTable(admittedHeaders, admittedRows, '目前沒有已儲存的錄取者。'),
       emailCopyRow('錄取者', admittedPeople));
     const unadmittedSection = element('section', { className: 'admission-group' },
       element('h3', {}, '沒錄取者（' + unadmittedRows.length + ' 人）'),
-      unadmittedRows.length ? dataTable(unadmittedHeaders, unadmittedRows, [], 'admission-table')
-        : element('p', { className: 'muted' }, '目前沒有沒錄取者。'),
+      renderGroupTable(unadmittedHeaders, unadmittedRows, '目前沒有沒錄取者。'),
       emailCopyRow('沒錄取者', unadmittedPeople));
-    savedList.replaceChildren(exportBar, admittedSection, unadmittedSection);
+    savedList.replaceChildren(admittedSection, unadmittedSection);
   }
   renderSaved();
   const choices = applicants.map(person => {
@@ -2111,7 +2129,7 @@ function admissionsPanel(applicants, admissions, admissionSecondVoices) {
         element('div', { className: 'stack admission-voices' }, label('第一順位', voice), label('第二順位', secondVoice))]),
     [], 'admission-table admission-editor'),
     submit('儲存錄取名單')));
-  return panel(title, savedList, editor);
+  return panel(title, exportBar, columnControls, savedList, editor);
 }
 
 function applicantRosterPanel(applicants, onChange) {
